@@ -49,7 +49,7 @@ final class SafeTrashService {
         for (idx, path) in valid.enumerated() {
             let src = URL(fileURLWithPath: path)
             guard fm.fileExists(atPath: path) else { continue }
-            let size = SpaceScanner.allocatedSize(of: src)
+            let size = Self.allocatedSize(of: src)
             let name = "\(idx)-\(src.lastPathComponent)"
             let dst = dir.appendingPathComponent(name)
             do {
@@ -135,5 +135,19 @@ final class SafeTrashService {
             }
         }
         return (removed, bytes, errors)
+    }
+
+    static func allocatedSize(of url: URL) -> Int64 {
+        let keys: [URLResourceKey] = [.isRegularFileKey, .totalFileAllocatedSizeKey, .fileAllocatedSizeKey, .fileSizeKey]
+        if let v = try? url.resourceValues(forKeys: Set(keys)), v.isRegularFile == true {
+            return Int64(v.totalFileAllocatedSize ?? v.fileAllocatedSize ?? v.fileSize ?? 0)
+        }
+        guard let it = FileManager.default.enumerator(at: url, includingPropertiesForKeys: keys, options: [.skipsPackageDescendants]) else { return 0 }
+        var total: Int64 = 0
+        for case let f as URL in it {
+            guard let v = try? f.resourceValues(forKeys: Set(keys)), v.isRegularFile == true else { continue }
+            total += Int64(v.totalFileAllocatedSize ?? v.fileAllocatedSize ?? v.fileSize ?? 0)
+        }
+        return total
     }
 }

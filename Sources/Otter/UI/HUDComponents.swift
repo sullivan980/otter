@@ -292,10 +292,8 @@ struct HUDCard<Content: View>: View {
 
     private var theme: AppTheme { ThemeStore.shared.theme }
 
-    /// 插件 v2 可覆盖卡片圆角。
     private var radius: CGFloat {
-        if let r = PluginStore.shared.activePlugin()?.style?.cardRadius { return CGFloat(r) }
-        return max(6, theme.radius - 4)
+        max(6, theme.radius - 4)
     }
 
     var body: some View {

@@ -36,6 +36,7 @@ final class RealMetricsSampler: MetricsSampling {
 
     // MARK: - 常量
 
+    private let hostPort: mach_port_t
     private let coreCount: Int
     private let memTotal: UInt64
     private let pageSize: UInt64
@@ -49,10 +50,11 @@ final class RealMetricsSampler: MetricsSampling {
     private static let maxPIDCount: Int = 8192
 
     init() {
+        hostPort = mach_host_self()
         coreCount = ProcessInfo.processInfo.activeProcessorCount
         memTotal = ProcessInfo.processInfo.physicalMemory
         var size: vm_size_t = 0
-        if host_page_size(mach_host_self(), &size) == KERN_SUCCESS, size > 0 {
+        if host_page_size(hostPort, &size) == KERN_SUCCESS, size > 0 {
             pageSize = UInt64(size)
         } else {
             pageSize = 4096
@@ -65,6 +67,10 @@ final class RealMetricsSampler: MetricsSampling {
             timebaseNumer = 1
             timebaseDenom = 1
         }
+    }
+
+    deinit {
+        mach_port_deallocate(mach_task_self_, hostPort)
     }
 
     /// mach absolute time 单位 → 纳秒。
@@ -82,7 +88,7 @@ final class RealMetricsSampler: MetricsSampling {
 
     // MARK: - MetricsSampling
 
-    func sample() -> SystemMetrics {
+    func sample(includeProcesses: Bool, includeNetwork: Bool) -> SystemMetrics {
         lock.lock()
         defer { lock.unlock() }
 
@@ -105,11 +111,21 @@ final class RealMetricsSampler: MetricsSampling {
         m.diskUsedBytes = disk.used
         m.diskUsedPercent = disk.total > 0 ? min(100, max(0, Double(disk.used) / Double(disk.total) * 100)) : 0
 
-        let net = sampleNetwork()
-        m.downBytesPerSec = net.rxPerSec
-        m.upBytesPerSec = net.txPerSec
+        if includeNetwork {
+            let net = sampleNetwork()
+            m.downBytesPerSec = net.rxPerSec
+            m.upBytesPerSec = net.txPerSec
+        } else if !prevNet.isEmpty {
+            prevNet.removeAll(keepingCapacity: false)
+            prevNetTime = 0
+        }
 
-        m.topProcesses = sampleProcesses()
+        if includeProcesses {
+            m.topProcesses = sampleProcesses()
+        } else if !prevProcCPU.isEmpty {
+            prevProcCPU.removeAll(keepingCapacity: false)
+            prevProcTime = 0
+        }
 
         m.isReady = true
         return m
@@ -123,7 +139,7 @@ final class RealMetricsSampler: MetricsSampling {
         var infoCount: mach_msg_type_number_t = 0
         var cpuCount: natural_t = 0
 
-        let kr = host_processor_info(mach_host_self(), PROCESSOR_CPU_LOAD_INFO, &cpuCount, &cpuInfo, &infoCount)
+        let kr = host_processor_info(hostPort, PROCESSOR_CPU_LOAD_INFO, &cpuCount, &cpuInfo, &infoCount)
         guard kr == KERN_SUCCESS, let info = cpuInfo, cpuCount > 0 else { return (0, []) }
 
         defer {
@@ -170,7 +186,7 @@ final class RealMetricsSampler: MetricsSampling {
         var count = mach_msg_type_number_t(MemoryLayout<vm_statistics64_data_t>.size / MemoryLayout<integer_t>.size)
         let kr = withUnsafeMutablePointer(to: &stats) { ptr -> kern_return_t in
             ptr.withMemoryRebound(to: integer_t.self, capacity: Int(count)) { intPtr in
-                host_statistics64(mach_host_self(), HOST_VM_INFO64, intPtr, &count)
+                host_statistics64(hostPort, HOST_VM_INFO64, intPtr, &count)
             }
         }
         guard kr == KERN_SUCCESS else { return (0, total) }

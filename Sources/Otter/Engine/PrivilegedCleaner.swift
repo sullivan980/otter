@@ -39,7 +39,7 @@ enum PrivilegedCleaner {
         var result = Result()
 
         let sizes: [String: Int64] = Dictionary(uniqueKeysWithValues: safe.map { p in
-            (p, SpaceScanner.allocatedSize(of: URL(fileURLWithPath: p)))
+            (p, SafeTrashService.allocatedSize(of: URL(fileURLWithPath: p)))
         })
 
         let scriptPath = (NSTemporaryDirectory() as NSString).appendingPathComponent("otter-priv-\(UUID().uuidString).sh")

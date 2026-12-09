@@ -22,6 +22,7 @@ final class Prefs {
         case lowDiskReminderEnabled, cleanReminderDays, lastLowDiskReminderAt, lastCleanReminderAt
         case lastCleanAt        // 上次清理时间（Unix 秒）
         case lastCleanBytes     // 上次清理释放字节数
+        case sampleInterval     // 空闲采样间隔（秒，默认 5s）
     }
 
     private func bool(_ k: Key, default def: Bool) -> Bool {
@@ -77,6 +78,17 @@ final class Prefs {
     var lastCleanReminderAt: Double { get { d.double(forKey: Key.lastCleanReminderAt.rawValue) } set { d.set(newValue, forKey: Key.lastCleanReminderAt.rawValue) } }
 
     var alertCooldown: Double { get { d.object(forKey: Key.alertCooldown.rawValue) == nil ? 600 : d.double(forKey: Key.alertCooldown.rawValue) } set { d.set(newValue, forKey: Key.alertCooldown.rawValue) } }
+
+    /// 空闲采样间隔（秒）：默认 5s，面板打开期间自动切 1s。
+    var sampleInterval: Double {
+        get {
+            guard d.object(forKey: Key.sampleInterval.rawValue) != nil else { return 5.0 }
+            return min(30.0, max(2.0, d.double(forKey: Key.sampleInterval.rawValue)))
+        }
+        set {
+            d.set(min(30.0, max(2.0, newValue)), forKey: Key.sampleInterval.rawValue)
+        }
+    }
 
     var updateFeedURL: String {
         get {

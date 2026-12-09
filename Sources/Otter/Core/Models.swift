@@ -29,5 +29,11 @@ struct SystemMetrics {
 }
 
 protocol MetricsSampling: AnyObject {
-    func sample() -> SystemMetrics
+    func sample(includeProcesses: Bool, includeNetwork: Bool) -> SystemMetrics
+}
+
+extension MetricsSampling {
+    func sample() -> SystemMetrics {
+        sample(includeProcesses: true, includeNetwork: true)
+    }
 }

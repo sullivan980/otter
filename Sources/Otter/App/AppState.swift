@@ -4,8 +4,14 @@ import Combine
 /// 全局状态：指标 + 窗口联动。所有写操作都在主线程。
 final class AppState: ObservableObject {
     @Published var metrics = SystemMetrics.zero
-    @Published var hudVisible = false { didSet { if oldValue != hudVisible { schedule() } } }
-    @Published var selectedSection: String = "health"
+    @Published var hudVisible = false {
+        didSet {
+            guard oldValue != hudVisible else { return }
+            if hudVisible && !isPaused { tick() }
+            schedule()
+        }
+    }
+    @Published var selectedSection: String = "clean"
     @Published var isPaused = false
 
     /// 由 AppDelegate 在启动后注入真实采样器。
@@ -14,6 +20,21 @@ final class AppState: ObservableObject {
     var openMainSection: ((String) -> Void)?
 
     private var timer: Timer?
+    private var prefsObserver: NSObjectProtocol?
+
+    init() {
+        prefsObserver = NotificationCenter.default.addObserver(
+            forName: ShellPrefs.changedNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            self?.schedule()
+        }
+    }
+
+    deinit {
+        if let o = prefsObserver { NotificationCenter.default.removeObserver(o) }
+    }
 
     func start() {
         tick()
@@ -21,12 +42,13 @@ final class AppState: ObservableObject {
         schedule()
     }
 
-    /// 采样节奏：HUD 可见 1s（看得见的实时），隐藏 2s（省电）。暂停时不排期。
+    /// 采样节奏：面板可见 1s（实时曲线与 TOP 进程），隐藏按用户设定（默认 5s，仅系统级聚合）。
     private func schedule() {
         guard !isPaused else { return }
         timer?.invalidate()
-        let interval: TimeInterval = hudVisible ? 1.0 : 2.0
+        let interval: TimeInterval = hudVisible ? 1.0 : Prefs.shared.sampleInterval
         let t = Timer(timeInterval: interval, repeats: true) { [weak self] _ in self?.tick() }
+        t.tolerance = hudVisible ? 0.1 : min(1.0, interval * 0.2)
         RunLoop.main.add(t, forMode: .common)
         timer = t
     }
@@ -52,8 +74,10 @@ final class AppState: ObservableObject {
 
     func tick() {
         let s = sampler
+        let needProcesses = hudVisible
+        let needNetwork = hudVisible || Prefs.shared.showUp || Prefs.shared.showDown
         DispatchQueue.global(qos: .utility).async { [weak self] in
-            let m = s.sample()
+            let m = s.sample(includeProcesses: needProcesses, includeNetwork: needNetwork)
             DispatchQueue.main.async {
                 self?.metrics = m
                 self?.checkAlerts(m)

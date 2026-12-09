@@ -20,49 +20,45 @@ final class HUDWindow: NSPanel {
 }
 
 /// HUD 窗口控制器：固定 400×520，锚定菜单栏图标正下方。
+/// 懒加载：启动时不创建 NSPanel / NSHostingView，收起时释放 contentView，保证空闲零 SwiftUI 内存占用。
 final class HUDWindowController {
-    private let panel: HUDWindow
+    private var panel: HUDWindow?
     private let state: AppState
     private var outsideMonitor: Any?
     private var localMonitor: Any?
     private weak var anchorButton: NSStatusBarButton?
 
     /// 固定尺寸（不随内容缩放）
-    static let size = NSSize(width: 400, height: 520)
+    static let size = NSSize(width: 400, height: 500)
 
     init(state: AppState) {
         self.state = state
-        panel = HUDWindow(contentRect: NSRect(origin: .zero, size: Self.size),
-                          styleMask: [.borderless, .nonactivatingPanel],
-                          backing: .buffered,
-                          defer: false)
-        panel.title = "Otter 面板"
-        panel.isOpaque = false
-        panel.backgroundColor = .clear
-        // 透明窗口需要一层底色，否则 SwiftUI 的 material 无法正确采样
-        panel.hasShadow = true
-        panel.level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.statusWindow)) + 1)
-        panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle, .stationary]
-        panel.isMovable = false
-        panel.isMovableByWindowBackground = false
-        panel.hidesOnDeactivate = false
-        panel.worksWhenModal = true
-        panel.isReleasedWhenClosed = false
-        panel.animationBehavior = .none
-        panel.onEscape = { [weak self] in self?.hide() }
-        panel.contentView = NSHostingView(rootView: HUDView(state: state, onAction: { [weak self] section in
-            self?.hide()
-            DispatchQueue.main.async {
-                if let section = section {
-                    state.openMainSection?(section)
-                } else {
-                    state.openMainWindow?()
-                }
-            }
-        }))
     }
 
-    var isVisible: Bool { panel.isVisible }
+    private func ensurePanel() -> HUDWindow {
+        if let p = panel { return p }
+        let p = HUDWindow(contentRect: NSRect(origin: .zero, size: Self.size),
+                          styleMask: [.borderless, .nonactivatingPanel],
+                          backing: .buffered,
+                          defer: true)
+        p.title = "Otter 面板"
+        p.isOpaque = false
+        p.backgroundColor = .clear
+        p.hasShadow = true
+        p.level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.statusWindow)) + 1)
+        p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle, .stationary]
+        p.isMovable = false
+        p.isMovableByWindowBackground = false
+        p.hidesOnDeactivate = false
+        p.worksWhenModal = true
+        p.isReleasedWhenClosed = false
+        p.animationBehavior = .none
+        p.onEscape = { [weak self] in self?.hide() }
+        panel = p
+        return p
+    }
+
+    var isVisible: Bool { panel?.isVisible ?? false }
 
     func toggle(relativeTo button: NSStatusBarButton?) {
         if isVisible { hide() } else { show(relativeTo: button) }
@@ -71,14 +67,28 @@ final class HUDWindowController {
     func show(relativeTo button: NSStatusBarButton?) {
         anchorButton = button
         guard let screen = button?.window?.screen ?? NSScreen.main ?? NSScreen.screens.first else { return }
-        position(on: screen, anchor: button)
-        panel.alphaValue = 0
-        panel.orderFrontRegardless()
-        panel.makeKey()
+        let p = ensurePanel()
+        if p.contentView == nil {
+            let s = state
+            p.contentView = NSHostingView(rootView: HUDView(state: s, onAction: { [weak self] section in
+                self?.hide()
+                DispatchQueue.main.async {
+                    if let section = section {
+                        s.openMainSection?(section)
+                    } else {
+                        s.openMainWindow?()
+                    }
+                }
+            }))
+        }
+        position(panel: p, on: screen, anchor: button)
+        p.alphaValue = 0
+        p.orderFrontRegardless()
+        p.makeKey()
         NSAnimationContext.runAnimationGroup({ ctx in
             ctx.duration = 0.12
             ctx.timingFunction = CAMediaTimingFunction(name: .easeOut)
-            panel.animator().alphaValue = 1
+            p.animator().alphaValue = 1
         }, completionHandler: nil)
         state.hudVisible = true
         installOutsideMonitor()
@@ -87,21 +97,25 @@ final class HUDWindowController {
     func hide() {
         removeMonitors()
         state.hudVisible = false
-        guard panel.isVisible else { return }
+        guard let p = panel, p.isVisible else {
+            panel?.contentView = nil
+            return
+        }
         NSAnimationContext.runAnimationGroup({ ctx in
             ctx.duration = 0.10
-            panel.animator().alphaValue = 0
+            p.animator().alphaValue = 0
         }, completionHandler: { [weak self] in
-            guard let self = self else { return }
-            // 动画期间若又被 show，则不要隐藏
-            if self.state.hudVisible { self.panel.alphaValue = 1; return }
-            self.panel.orderOut(nil)
-            self.panel.alphaValue = 1
+            guard let self = self, let p = self.panel else { return }
+            if self.state.hudVisible { p.alphaValue = 1; return }
+            p.orderOut(nil)
+            p.alphaValue = 1
+            // 收起即释放 SwiftUI 视图树与 Metal/CA 缓存，空闲期零面板内存占用
+            p.contentView = nil
         })
     }
 
     /// 锚定到菜单栏图标下方，钳制在屏幕可用区域内
-    private func position(on screen: NSScreen, anchor: NSStatusBarButton?) {
+    private func position(panel: HUDWindow, on screen: NSScreen, anchor: NSStatusBarButton?) {
         let size = panel.frame.size
         let visible = screen.visibleFrame
 
@@ -125,24 +139,23 @@ final class HUDWindowController {
         guard outsideMonitor == nil, localMonitor == nil else { return }
 
         outsideMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] _ in
-            guard let self = self, self.panel.isVisible else { return }
-            let p = NSEvent.mouseLocation
-            if self.panel.frame.contains(p) { return }
-            if let win = self.anchorButton?.window, win.frame.contains(p) { return }
+            guard let self = self, let p = self.panel, p.isVisible else { return }
+            let pt = NSEvent.mouseLocation
+            if p.frame.contains(pt) { return }
+            if let win = self.anchorButton?.window, win.frame.contains(pt) { return }
             self.hide()
         }
 
         localMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .keyDown]) { [weak self] event in
-            guard let self = self, self.panel.isVisible else { return event }
+            guard let self = self, let p = self.panel, p.isVisible else { return event }
             if event.type == .keyDown {
-                if event.keyCode == 53, self.panel.isKeyWindow {
+                if event.keyCode == 53, p.isKeyWindow {
                     self.hide()
                     return nil
                 }
                 return event
             }
-            // 点在自己的 HUD / 菜单栏按钮上不算「点外部」
-            if event.window === self.panel { return event }
+            if event.window === p { return event }
             if let win = self.anchorButton?.window, event.window === win { return event }
             self.hide()
             return event

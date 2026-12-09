@@ -31,9 +31,6 @@ swiftc -O -sdk "$SDK" -target "$TARGET" -module-cache-path "$CACHE" \
 
 cp "$ROOT/Resources/Info.plist" "$STAGE/Contents/Info.plist"
 cp "$ROOT/Resources/icon.icns" "$STAGE/Contents/Resources/icon.icns"
-if [ -d "$ROOT/Resources/plugins" ]; then
-  rsync -a "$ROOT/Resources/plugins/" "$STAGE/Contents/Resources/plugins/"
-fi
 chmod +x "$STAGE/Contents/MacOS/Otter"
 codesign --force --deep --sign - "$STAGE" >/dev/null 2>&1 || true
 

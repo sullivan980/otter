@@ -4,7 +4,7 @@ import Foundation
 /// 保留它可以让 UI/HUD 在采样器未就绪时也能独立开发。
 final class StubSampler: MetricsSampling {
     private var t: Double = 0
-    func sample() -> SystemMetrics {
+    func sample(includeProcesses: Bool, includeNetwork: Bool) -> SystemMetrics {
         t += 2
         var m = SystemMetrics()
         m.cpuPercent = 18 + 12 * sin(t / 30)

@@ -24,9 +24,6 @@ final class NativeCleanService: CleanServicing {
     private var cancelled = false
     private var running = false
 
-    static var testRootOverride: String?
-    static var testRulesOnly = false
-
     private struct Spec {
         let id: String
         let title: String
@@ -36,17 +33,9 @@ final class NativeCleanService: CleanServicing {
     }
 
     private func specs() -> [Spec] {
-        if let root = Self.testRootOverride {
-            return [Spec(id: "test", title: "测试缓存", roots: [URL(fileURLWithPath: root)], children: true)]
-        }
-        var pluginSpecs: [Spec] = CleanRuleStore.shared.rules.map { rule in
-            Spec(id: "plugin:\(rule.id)", title: rule.name, roots: rule.roots, children: rule.children)
-        }
-        if Self.testRulesOnly { return pluginSpecs }
-
         let home = NSHomeDirectory()
         func u(_ p: String) -> URL { URL(fileURLWithPath: p.replacingOccurrences(of: "~", with: home)) }
-        let builtins = [
+        return [
             Spec(id: "user_caches", title: L("用户缓存", "User Caches"), roots: [u("~/Library/Caches")], children: true),
             Spec(id: "user_logs", title: L("用户日志", "User Logs"), roots: [u("~/Library/Logs")], children: true),
             Spec(id: "trash", title: L("废纸篓", "Trash"), roots: [u("~/.Trash")], children: true),
@@ -61,7 +50,6 @@ final class NativeCleanService: CleanServicing {
             Spec(id: "system_caches", title: L("系统缓存（需授权）", "System Caches (Admin)"),
                  roots: [URL(fileURLWithPath: "/Library/Caches")], children: true, requiresRoot: true),
         ]
-        return builtins + pluginSpecs
     }
 
     // MARK: - 预览
@@ -94,7 +82,7 @@ final class NativeCleanService: CleanServicing {
                     }
                     for url in targets.prefix(120) {
                         if whitelist.contains(url.path) { continue }
-                        let bytes = SpaceScanner.allocatedSize(of: url)
+                        let bytes = SafeTrashService.allocatedSize(of: url)
                         guard bytes > 0 else { continue }
                         items.append(CleanItem(id: url.path, label: url.lastPathComponent, bytes: bytes))
                         total += bytes
@@ -130,7 +118,6 @@ final class NativeCleanService: CleanServicing {
 
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             guard let self = self else { return }
-            let fm = FileManager.default
             var freed: Int64 = 0
             var removed = 0
             var errors: [String] = []
