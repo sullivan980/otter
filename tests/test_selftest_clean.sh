@@ -1,33 +1,24 @@
 #!/bin/bash
-# T5 · OTTER_SELFTEST=clean dry-run 解析断言（只读，绝不真实清理）
+# T5 · OTTER_SELFTEST=clean 原生清理只读预览断言（绝不执行清理/删除/移入废纸篓）
 #
-# 沙箱适配（确定性模式）：DSH 沙箱禁止写真实 HOME，而 mole dry-run 必须写
-# ~/.config/mole/clean-list.txt 与 ~/Library/Logs/mole/operations.log。
-# 这里临时把 HOME 指向 /tmp/otter2-t5/home（内部用只读符号链接指向真实缓存目录），
-# dry-run 可完整扫描且所有写入只落在 /tmp；应用侧只跑 clean --dry-run。
-# 说明：open --args 跨沙盒模式在当前环境受同 bundle 实例/reopen 干扰，故 clean 采用直启。
+# 批 1 后清理语义：普通项移入系统废纸篓（Finder 可恢复），系统缓存提权直删；
+# 本测试只调用 preview()，不调用 run()，也不写任何目录。
 set -o pipefail
 DIR="$(cd "$(dirname "$0")" && pwd)"
 source "$DIR/lib.sh"
 
-echo "== OTTER_SELFTEST=clean（mole dry-run 分类解析，直启 + 沙箱安全 HOME） =="
+echo "== OTTER_SELFTEST=clean（原生 preview 分类/大小，只读） =="
 t5_require_bin
 
-TIMEOUT=300
+TIMEOUT=180
 if [ -n "$OTTER_SELFTEST_CLEAN_TIMEOUT" ]; then TIMEOUT="$OTTER_SELFTEST_CLEAN_TIMEOUT"; fi
-
-t5_prepare_fake_home
-REAL_HOME="$HOME"
-export HOME="$T5_FAKE_HOME"
-echo "  dry-run HOME=$HOME""（符号链接只读指向真实缓存；写入仅落 /tmp）"
 
 T0="$(t5_now_ms)"
 if t5_run_selftest clean "$TIMEOUT"; then
   T1="$(t5_now_ms)"
-  echo "  dry-run 耗时 $((T1 - T0)) ms"
+  echo "  预览耗时 $((T1 - T0)) ms"
   t5_check_output "clean" "$DIR/checks/clean_check.py" "$T5_ST_OUT"
 fi
-export HOME="$REAL_HOME"
 echo "  输出摘要：$(tail -2 "$T5_ST_OUT" 2>/dev/null | tr '\n' ' ')"
-t5_summary "clean dry-run 自测"
+t5_summary "clean 只读预览自测"
 exit $?

@@ -95,13 +95,13 @@ capture_hud() {
   fi
   pid="$T5_APP_PID"
   sleep 1.2
-  wid="$(t5_wait_window "$pid" "400x520" "" 10)"
+  wid="$(t5_wait_window "$pid" "400x500" "" 10)"
   if [ -z "$wid" ]; then
-    echo "  [FAIL] HUD：未找到 400x520 窗口（日志：$log""）"
+    echo "  [FAIL] HUD：未找到 400x500 窗口（日志：$log""）"
     FAILED=$((FAILED + 1))
     return
   fi
-  shot_window "$wid" "$OUT/hud.png" "HUD 400x520"
+  shot_window "$wid" "$OUT/hud.png" "HUD 400x500"
   capture_menubar
 }
 
@@ -127,7 +127,7 @@ capture_main() {
   fi
   wid="$(t5_wait_window "$pid" "" "Otter" 10)"
   if [ -z "$wid" ]; then
-    wid="$(t5_wait_window_not_size "$pid" "400x520" 3)"
+    wid="$(t5_wait_window_not_size "$pid" "400x500" 3)"
   fi
   if [ -z "$wid" ]; then
     echo "  [FAIL] 主界面 $sec""：未找到主窗口（日志：$log""）"

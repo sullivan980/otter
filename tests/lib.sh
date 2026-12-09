@@ -17,23 +17,6 @@ T5_BIN="$T5_APP/Contents/MacOS/Otter"
 T5_TMP="/tmp/otter2-t5"
 mkdir -p "$T5_TMP" 2>/dev/null || true
 
-# 沙箱安全假 HOME：mole dry-run 需要写 ~/.config/mole 与 ~/Library/Logs/mole，
-# 但 DSH 沙箱禁止写真实 HOME。这里用 /tmp 假 HOME + 只读符号链接指向真实缓存目录，
-# 让 dry-run 能完整扫描，且所有写入只落在 /tmp（红线：不碰真实用户数据）。
-T5_FAKE_HOME="/tmp/otter2-t5/home"
-t5_prepare_fake_home() {
-  local h p
-  h="$T5_FAKE_HOME"
-  rm -rf "$h"
-  mkdir -p "$h/.config/mole" "$h/Library/Logs/mole" "$h/Library"
-  for p in "Library/Caches" "Library/Application Support" "Library/Preferences" "Library/Saved Application State" "Library/Containers" "Library/WebKit" ".npm" ".cache" ".gradle" ".ollama"; do
-    if [ -e "$HOME/$p" ]; then
-      mkdir -p "$h/$(dirname "$p")"
-      ln -s "$HOME/$p" "$h/$p" 2>/dev/null || true
-    fi
-  done
-}
-
 T5_PASS=0
 T5_FAIL=0
 T5_SKIP=0
@@ -42,6 +25,12 @@ T5_APP_PID=""
 T5_ST_RC=0
 T5_ST_OUT=""
 T5_ST_ERR=""
+# LaunchServices 启动用：临时 .app 副本 + Info.plist LSEnvironment。DSH 沙箱内
+# `open --args` / `open --env` 都不会把参数/环境变量传给应用；写 LSEnvironment 再 open
+# 是 batch1 实测可用的路径（也用于需要 TCC 才能移入废纸篓的 uninstall-fixture）。
+T5_ACTIVE_APP="$T5_APP"
+T5_ACTIVE_BIN="$T5_BIN"
+T5_LAUNCH_SEQ=0
 
 t5_pass() { T5_PASS=$((T5_PASS + 1)); printf '  [PASS] %s\n' "$*"; }
 t5_fail() {
@@ -84,27 +73,56 @@ t5_require_tools() {
   return $missing
 }
 
-# 只杀本构建产物对应的 Otter，避免误伤
+# 只杀本构建产物/临时副本对应的 Otter，避免误伤
 t5_kill_app() {
   pkill -f "$T5_BIN" 2>/dev/null || true
+  if [ "$T5_ACTIVE_BIN" != "$T5_BIN" ]; then pkill -f "$T5_ACTIVE_BIN" 2>/dev/null || true; fi
   sleep 0.3
   if pgrep -f "$T5_BIN" >/dev/null 2>&1; then
     pkill -9 -f "$T5_BIN" 2>/dev/null || true
     sleep 0.5
   fi
+  if [ "$T5_ACTIVE_BIN" != "$T5_BIN" ] && pgrep -f "$T5_ACTIVE_BIN" >/dev/null 2>&1; then
+    pkill -9 -f "$T5_ACTIVE_BIN" 2>/dev/null || true
+    sleep 0.5
+  fi
+  # 临时副本用完即删，避免 /tmp 堆积
+  if [ "$T5_ACTIVE_BIN" != "$T5_BIN" ]; then
+    rm -rf "$(dirname "$T5_ACTIVE_APP")" 2>/dev/null || true
+  fi
 }
 
-# 通过 LaunchServices 启动（open --args），脱离 DSH 沙箱：
-# 应用可正常写 ~/.config/mole、~/Library/Logs（mole/通知需要），且 -OTTER_X=Y 会被
-# Sources/Otter/App/main.swift 转成环境变量。
-# 输出 PID 到 T5_APP_PID；返回 0 表示启动且找到进程。
+# 准备一个带 LSEnvironment 的临时 .app 副本；参数为 KEY=VALUE。
+# 成功时设置 T5_ACTIVE_APP / T5_ACTIVE_BIN 并返回 0。
+t5_prepare_launch_app() {
+  local dir plist kv key value
+  T5_LAUNCH_SEQ=$((T5_LAUNCH_SEQ + 1))
+  dir="$T5_TMP/launch-$T5_LAUNCH_SEQ"
+  rm -rf "$dir"
+  mkdir -p "$dir" || return 1
+  ditto "$T5_APP" "$dir/Otter.app" || return 1
+  plist="$dir/Otter.app/Contents/Info.plist"
+  /usr/libexec/PlistBuddy -c "Delete :LSEnvironment" "$plist" >/dev/null 2>&1 || true
+  /usr/libexec/PlistBuddy -c "Add :LSEnvironment dict" "$plist" >/dev/null 2>&1 || return 1
+  for kv in "$@"; do
+    key="${kv%%=*}"
+    value="${kv#*=}"
+    /usr/libexec/PlistBuddy -c "Add :LSEnvironment:$key string $value" "$plist" >/dev/null 2>&1 || return 1
+  done
+  codesign --force --deep --sign - "$dir/Otter.app" >/dev/null 2>&1 || true
+  T5_ACTIVE_APP="$dir/Otter.app"
+  T5_ACTIVE_BIN="$T5_ACTIVE_APP/Contents/MacOS/Otter"
+  return 0
+}
+
+# 通过 LaunchServices 启动临时副本（无额外环境变量）；输出 PID 到 T5_APP_PID。
 t5_open_app() {
   local i
-  open -n "$T5_APP" --args "$@" >/dev/null 2>&1
+  open -n "$T5_ACTIVE_APP" >/dev/null 2>&1
   T5_APP_PID=""
   i=0
   while [ "$i" -lt 80 ]; do
-    T5_APP_PID="$(pgrep -f "$T5_BIN" 2>/dev/null | head -1)"
+    T5_APP_PID="$(pgrep -f "$T5_ACTIVE_BIN" 2>/dev/null | head -1)"
     if [ -n "$T5_APP_PID" ]; then return 0; fi
     sleep 0.1
     i=$((i + 1))
@@ -112,16 +130,53 @@ t5_open_app() {
   return 1
 }
 
-# 通过 LaunchServices + /tmp/otter-test-flags.json 启动 GUI（showMain/mainSection/noOnboard 等）。
+# 通过 LaunchServices 启动 GUI（showMain/mainSection/noOnboard 等）。
+# JSON 里的已知键转成 KEY=VALUE，写进临时副本的 LSEnvironment 后 open。
 t5_open_flags() {
-  local i
-  rm -f /tmp/otter-test-flags.json
-  printf '%s' "$1" > /tmp/otter-test-flags.json
-  open -n "$T5_APP" >/dev/null 2>&1
+  local i line envs
+  local env_list
+  env_list=()
+  envs="$(python3 -c '
+import json, sys
+mapping = {
+    "showHUD": "OTTER_SHOW_HUD",
+    "showMain": "OTTER_SHOW_MAIN",
+    "noOnboard": "OTTER_NO_ONBOARD",
+    "loginOff": "OTTER_LOGIN_OFF",
+    "loginOn": "OTTER_LOGIN_ON",
+}
+text = {
+    "mainSection": "OTTER_MAIN_SECTION",
+    "autoScan": "OTTER_AUTO_SCAN",
+    "selftest": "OTTER_SELFTEST",
+    "selftestOut": "OTTER_SELFTEST_OUT",
+}
+try:
+    obj = json.loads(sys.argv[1])
+except Exception:
+    obj = {}
+for key, env in mapping.items():
+    if obj.get(key) is True:
+        print(env + "=1")
+for key, env in text.items():
+    value = obj.get(key)
+    if isinstance(value, str) and value:
+        print(env + "=" + value)
+' "$1" 2>/dev/null)"
+  while IFS= read -r line; do
+    if [ -n "$line" ]; then env_list=("${env_list[@]}" "$line"); fi
+  done <<EOF
+$envs
+EOF
+  if ! t5_prepare_launch_app "${env_list[@]}"; then
+    t5_fail "无法准备带 LSEnvironment 的临时 app 副本：$T5_APP"
+    return 1
+  fi
+  open -n "$T5_ACTIVE_APP" >/dev/null 2>&1
   T5_APP_PID=""
   i=0
   while [ "$i" -lt 80 ]; do
-    T5_APP_PID="$(pgrep -f "$T5_BIN" 2>/dev/null | head -1)"
+    T5_APP_PID="$(pgrep -f "$T5_ACTIVE_BIN" 2>/dev/null | head -1)"
     if [ -n "$T5_APP_PID" ]; then sleep 0.5; return 0; fi
     sleep 0.1
     i=$((i + 1))
@@ -129,7 +184,8 @@ t5_open_flags() {
   return 1
 }
 
-# 通过 LaunchServices 跑 OTTER_SELFTEST，结果从 OTTER_SELFTEST_OUT 读取。
+# 通过 LaunchServices 跑 OTTER_SELFTEST（需要脱离 DSH 沙箱才能移入废纸篓的模式用），
+# 结果从 OTTER_SELFTEST_OUT 读取。
 t5_open_selftest() {
   local mode out secs i
   mode="$1"
@@ -137,7 +193,11 @@ t5_open_selftest() {
   secs="$3"
   if [ -z "$secs" ]; then secs=120; fi
   rm -f "$out"
-  open -n "$T5_APP" --args "-OTTER_SELFTEST=$mode" "-OTTER_SELFTEST_OUT=$out" >/dev/null 2>&1
+  if ! t5_prepare_launch_app "OTTER_SELFTEST=$mode" "OTTER_SELFTEST_OUT=$out"; then
+    t5_fail "无法准备带 LSEnvironment 的临时 app 副本：$T5_APP"
+    return 1
+  fi
+  open -n "$T5_ACTIVE_APP" >/dev/null 2>&1
   i=0
   while [ "$i" -lt $((secs * 2)) ]; do
     if [ -f "$out" ] && [ -s "$out" ]; then
@@ -149,7 +209,7 @@ t5_open_selftest() {
     sleep 0.5
     i=$((i + 1))
   done
-  t5_fail "OTTER_SELFTEST=$mode 经 LaunchServices 启动后 $secs 秒内未写出 OTTER_SELFTEST_OUT（$out""）"
+  t5_fail "OTTER_SELFTEST=$mode 经 LaunchServices 启动后 $secs 秒内未写出 OTTER_SELFTEST_OUT（$out）"
   t5_kill_app
   return 1
 }

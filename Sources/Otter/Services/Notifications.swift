@@ -53,7 +53,7 @@ final class Notifications: NSObject, UNUserNotificationCenterDelegate {
         }
     }
 
-    /// 验收自测：输出授权状态与请求结果（OTTER_SELFTEST=notify）
+    /// 授权状态诊断：输出授权状态与请求结果（当前仅调试用，未接入 OTTER_SELFTEST）。
     func diagnose(completion: @escaping (String) -> Void) {
         UNUserNotificationCenter.current().getNotificationSettings { before in
             UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { ok, err in

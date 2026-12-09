@@ -10,6 +10,13 @@
 | 依据 | otter/REQUIREMENTS.md、otter/PRODUCT_REVIEW.md、现有骨架源码、otter/ui/hud-styles.js（N1/N8 定义） |
 | 状态 | 待开发评审（未决项见第 11 章） |
 
+> **实现现状（2026-12，测试基建批 2 更新）**：本文是 0.2.0 的产品设计稿，代码随后经过精简重构，以下差异以当前代码为准：
+> - 清理/卸载/磁盘/空间均为原生 Swift 实现，**mole 已移除**；清理普通项**移入系统废纸篓**（清空废纸篓才真正释放），系统缓存提权直删；**无应用内回收站**（SafeTrashService 已删除）。
+> - **插件系统已删除**（HUD/菜单栏插件、manifest 加载与安装、设置页「面板与插件」）。第 8 章仅作历史设计保留，不再适用；`Resources/plugins/` 已清理。
+> - HUD 固定尺寸为 **400×500**（HUDWindow.swift）；主题 A–E 与 4 个菜单栏预设不再在设置页暴露，当前菜单栏按「指标勾选 + 固定宽度」渲染。
+> - 当前设置页为：监控与菜单栏（采样间隔/指标勾选/獭图标/高负载变色）、阈值告警、通用（自启/通知/语言）、清理白名单、关于。
+> - 验收与自测以 `docs/ACCEPTANCE.md`、`tests/`、`scripts/verify.sh` 的实际实现为准。
+
 > 规范用语：**必须** = 验收硬门槛；**应该** = P1，缺失需登记；**可以** = P2/后续。
 > 本文只定义产品行为与验收口径，不规定具体 Swift 实现。所有界面文案以第 9 章为准，开发不得自创可见文案；新增文案须回填本文档。
 > 接口以 Sources/Otter/Core/{Models,Services,Plugins,Prefs,Formatters}.swift 现有定义为准；第 10 章给映射，第 11 章列缺口。
@@ -18,11 +25,11 @@
 
 ## 0. 文档边界
 
-**本版本（0.2.0）做**：菜单栏常驻 + 5 指标、HUD 400×520、主界面四分区（清理/卸载/磁盘/设置）、登录自启、系统通知、首启引导、插件 v1（声明式 HUD manifest）。
+**本版本（0.2.0）做**：菜单栏常驻 + 5 指标、HUD 400×500、主界面四分区（清理/卸载/磁盘/设置）、登录自启、系统通知、首启引导。
 
-**本版本不做**：优化、历史、purge/installer、白名单管理、Touch ID、更新检查、多语言、菜单栏插件、插件 JS 沙箱、treemap（仅列 P2）。
+**本版本不做**：优化、历史、purge/installer、白名单管理、Touch ID、更新检查、多语言、插件（重构后已整体删除）、treemap（仅列 P2）。
 
-**红线**：任何自动验收与开发自测只允许 mole dry-run 与守护路径测试；不执行真实清理、不真实删除应用；破坏性操作必须二次确认；删除一律进废纸篓。
+**红线**：任何自动验收与开发自测只允许原生 preview（只读）与守护路径测试；不执行真实清理、不真实删除应用；破坏性操作必须二次确认；普通项一律移入系统废纸篓。
 
 ---
 
@@ -30,17 +37,17 @@
 
 ### 1.1 一句话定位
 
-**抬眼看得到 5 个实时指标，低头两下清干净磁盘。** 免费、开箱即用的 macOS 菜单栏「状态 + 清理」工具，内嵌 mole，不依赖 Homebrew，纯本地、不联网。
+**抬眼看得到 5 个实时指标，低头两下清干净磁盘。** 免费、开箱即用的 macOS 菜单栏「状态 + 清理」工具，原生 Swift 实现，不依赖 Homebrew，纯本地、不联网。
 
 ### 1.2 目标用户与 JTBD
 
 | 用户 | 核心任务（JTBD） | 期望 |
 |---|---|---|
 | 普通 Mac 用户 | 不想装 iStat Menus / Mole for Mac，只想看一眼机器是否正常 | 菜单栏安静、可读、不费电 |
-| 开发者 | 已用 mole，但不想记命令 | 图形化 dry-run → 勾选 → 清理 |
-| 折腾型用户 | 想按自己的规则改造面板 | 插件目录 + 声明式 manifest，装完即生效 |
+| 开发者 | 不想记清理命令 | 图形化预览 → 勾选 → 清理（普通项进系统废纸篓） |
+| 折腾型用户 | 想按自己的习惯看指标 | 菜单栏指标勾选 + 固定宽度，不抖动 |
 
-差异化：内嵌 mole（免装 CLI）+ 双窗口形态（菜单栏/HUD）+ 可插件化的状态面板。
+差异化：零第三方 CLI 依赖 + 双窗口形态（菜单栏/HUD）+ 低占用原生采样。
 
 ### 1.3 设计原则（全文准绳）
 
@@ -61,7 +68,7 @@
 | 磁盘告急 | 点菜单栏 → 清理 → 扫描 → 勾选 → 确认 → 看通知 | 10 秒内看到「能清多少」，清完有横幅 | HUD、主界面·清理 |
 | 卸载应用 | 主界面 → 卸载 → 搜索 → 选中 → 扫描残留 → 勾选 → 确认 → 废纸篓 | 残留分类与大小准确；可从废纸篓恢复 | 主界面·卸载 |
 | 装机第一次 | 双击打开 → 3 步引导（介绍/权限/自启+预设）→ 完成 | 只出现一次，可跳过，可重看；完成后菜单栏可点 | 引导窗口 |
-| 想换样子 | 设置 → 面板与插件 → 安装插件 → 启用 | 装完无需重启即生效；非法插件被拒且回退 | 主界面·设置 |
+| 想换样子 | 设置 → 监控与菜单栏 → 勾选指标/獭图标/高负载变色 | 改完即时生效并持久化 | 主界面·设置 |
 
 ---
 
@@ -71,18 +78,18 @@
 
 ~~~
 菜单栏（常驻，无 Dock 图标）
- └─ 左键：状态面板 HUD（400×520，非激活浮层）
+ └─ 左键：状态面板 HUD（400×500，非激活浮层）
  │    ├─ 头部：系统状态 / 实时 / 时钟
- │    ├─ 5 指标区（插件 v1 可替换为 rows 渲染）
+ │    ├─ 5 指标区
  │    ├─ TOP 进程 3 行
  │    └─ 清理 / 卸载 / 主界面
  ├─ 右键：打开面板 / 打开主界面 / 设置… / 暂停采集 / 关于 / 退出
  └─ 打开主界面
-      └─ 主窗口（960×660，可缩放）
+      └─ 主窗口（920×640，可缩放）
            ├─ 清理
            ├─ 卸载
            ├─ 磁盘
-           └─ 设置（菜单栏 / 面板与插件 / 通用 / 权限 / 关于）
+           └─ 设置（监控与菜单栏 / 阈值告警 / 通用 / 清理白名单 / 关于）
 ~~~
 
 ### 2.2 窗口与导航规则
@@ -91,7 +98,7 @@
 |---|---|
 | 激活策略 | NSApplication.ActivationPolicy.accessory（LSUIElement=true），不出现在 Dock 与 Cmd+Tab |
 | 主窗口 | 单实例；关闭不销毁（isReleasedWhenClosed=false）；再次打开复用 |
-| 主窗口尺寸 | 默认 960×660；最小 760×520；可缩放；左侧栏固定 180 |
+| 主窗口尺寸 | 默认 920×640；最小 760×520；可缩放；左侧栏固定 180 |
 | 分区切换 | 侧栏四项互斥；记住上次分区（AppState.selectedSection，进程内；跨启动默认「清理」） |
 | HUD | 单实例；点击菜单栏切换显示；点外部/Esc 收起；不激活 App、不切 Space |
 | 关窗行为 | 关闭主窗口不退出 App；退出只能通过右键菜单「退出 Otter」或 Cmd+Q |
@@ -104,7 +111,6 @@
 | 采样层 | 2s 采样 SystemMetrics | MetricsSampling.sample()（dev-data 实现 RealMetricsSampler） |
 | 状态层 | 主线程发布 metrics、窗口联动 | AppState（ObservableObject） |
 | 服务层 | 清理/卸载/磁盘只读操作 | Services.shared.clean / uninstall（Bootstrap 注入） |
-| 插件层 | 加载 HUD manifest | PluginStore.shared / Prefs.hudStyle |
 | UI 层 | 菜单栏、HUD、主窗口、引导 | 各 Controller/View |
 
 刷新频率（**必须**）：
@@ -132,6 +138,8 @@
 - 不弹 Dock、不抢焦点、不改菜单栏其他项目顺序。
 
 ### 3.2 四个预设
+
+> 当前设置页不暴露预设切换（按指标勾选渲染，`Prefs.menuBarPreset` 默认 custom）；以下为 0.2.0 历史设计。
 
 | id（Prefs.menuBarPreset） | 名称 | 内容 | 默认 | 适用 |
 |---|---|---|---|---|
@@ -197,24 +205,24 @@
 
 | 设置项 | Prefs 键 | 默认 |
 |---|---|---|
-| 预设 | menuBarPreset | dual |
+| 预设（遗留键，设置页不再暴露） | menuBarPreset | custom |
 | 自定义指标 | showCPU / showMem / showDisk / showUp / showDown | true/true/false/false/false |
 | 自定义顺序 | menuBarOrder（CSV） | cpu,mem,disk,up,down |
 | 单指标选择 | singleMetric | cpu |
 | 按负载着色 | colorByLoad | false |
 | 自启 | launchAtLogin | 引导第 3 步默认开；底层默认 false（避免无引导环境自动注册） |
 | 通知开关 | notificationsEnabled（Prefs 扩展，默认 true） | true |
-| HUD 插件 | hudStyle | n1 |
+| 菜单栏样式 | menuBarStyle | value（7 种内置样式，设置页暂未暴露切换） |
 
 ---
 
-## 4. 状态面板 HUD（400×520）
+## 4. 状态面板 HUD（400×500）
 
 ### 4.1 窗口规格
 
 | 项 | 要求 |
 |---|---|
-| 尺寸 | **固定 400×520**（宽高不可缩放），内容恰好铺满，无滚动条 |
+| 尺寸 | **固定 400×500**（宽高不可缩放），内容恰好铺满，无滚动条 |
 | 圆角/材质 | 圆角 16；NSVisualEffectView material .hudWindow（或 .popover），blendingMode .behindWindow，state .active |
 | 面板 | NSPanel：borderless + nonactivatingPanel；level = CGWindowLevelForKey(.statusWindow)；collectionBehavior = canJoinAllSpaces + fullScreenAuxiliary；isMovable=false；hidesOnDeactivate=false；hasShadow=true；isOpaque=false；背景透明 |
 | 定位 | 水平对齐 status item 中心；顶部 = 屏幕顶 - 菜单栏高度 - 4pt；左右至少留 8pt；使用按钮所在屏幕（多显示器） |
@@ -268,7 +276,7 @@ HUD 可见时立即触发一次采样；当前采样周期 2s（目标 1s，D8�
 
 ---
 
-## 5. 主界面（960×660）
+## 5. 主界面（920×640）
 
 ### 5.1 框架
 
@@ -296,13 +304,13 @@ HUD 可见时立即触发一次采样；当前采样周期 2s（目标 1s，D8�
 
 **交互细则**
 
-1. 扫描只调用 preview()（mole clean --dry-run），**绝不做任何写操作**；扫描期间可取消，取消后回到 idle。
+1. 扫描只调用 `NativeCleanService.preview()`（只读遍历，**绝不做任何写操作**）；扫描期间可取消，取消后回到 idle。
 2. 预览数据：CleanPlan.categories → 每个 CleanCategory 显示 title、bytes（Fmt.bytes）、items.count；展开显示 CleanItem.label + bytes。
 3. 勾选：分类三态（全选/部分/未选）；默认全选；取消部分子项时分类变 indeterminate；顶部总大小只统计已勾选；勾选为 0 时「清理」禁用。
 4. 全选/取消全选一键操作；分类默认折叠，可展开；项目超过 200 条时列表内滚动。
 5. 确认弹窗文案见 9.3；确认后调用 run()；运行中显示 CleanProgress.phase 与 line（取最后一行，单行截断）。
 6. 成功后：内联结果 + 系统通知（见第 7 章）；失败：内联错误 + 复制日志（rawText/output）到剪贴板。
-7. 耗时：首次 dry-run 的真实成本约 **2–3 分钟**（mole 扫描整机缓存）；扫描期间必须流式输出 mole 日志（可滚动、自动跟随底部），并禁用「开始扫描」按钮防止重复扫描；扫描 3 秒后显示「首次扫描较慢，请稍候」提示。完成后恢复按钮并展示预览。
+7. 耗时：首次预览约 **1–5 秒**（原生遍历用户缓存/日志）；扫描期间流式输出阶段行（可滚动、自动跟随底部），并禁用「开始扫描」按钮防止重复扫描。完成后恢复按钮并展示预览。
 8. 红线：自动验收只测 preview；run 仅人工测试，且必须在确认弹窗点「取消」验证取消路径。
 
 ### 5.3 卸载分区
@@ -377,7 +385,7 @@ HUD 可见时立即触发一次采样；当前采样周期 2s（目标 1s，D8�
 | 面板与插件 | 「从文件夹安装…」「打开插件目录」 | 见第 8 章流程 |
 | 面板与插件 | 「删除」（仅用户插件）、「恢复默认」 | 移入废纸篓；当前插件被删则回退 n1 |
 | 权限 | 通知 / 登录项 / 全磁盘访问 三行状态 + 「去设置」 | 状态实时读取；FDA 用受保护路径可读性启发式判断，无法判断显示「未知」 |
-| 关于 | 图标、名称、版本 0.2.0（构建 1）、内置 mole 路径/版本、版权 | 只读 |
+| 关于 | 图标、名称/版本、版权、「本地原生运行，无网络请求」 | 只读 |
 | 关于 | 「重新查看引导」 | 打开引导窗口（不影响 otterOnboarded） |
 | 关于 | 「退出 Otter」 | NSApp.terminate |
 
@@ -442,11 +450,13 @@ HUD 可见时立即触发一次采样；当前采样周期 2s（目标 1s，D8�
 - 点击跳转通过 content.userInfo["section"] = clean/uninstall 实现；在 App 前台时也显示 banner。
 - 频控：10 秒内同类成功通知合并为一条（后到覆盖）；失败通知不合并（P2，未实现）。
 - **实现偏差**：CleanView/UninstallView 当前成功时直接 post 简化文案，失败时只做内联提示、未发通知；Notifications 已提供 postCleanFailed/postUninstallFailed，需统一到本节（S3，见 D14）。
-- 暂停采集、切换预设、安装插件不发系统通知。
+- 暂停采集、切换菜单栏指标不发系统通知。
 
 ---
 
 ## 8. 插件 v1（声明式 HUD manifest）
+
+> **已移除**：重构后插件系统（PluginStore/PluginWatcher/Resources/plugins）整体删除。本章保留为历史设计，不再有对应实现与验收。
 
 ### 8.1 范围与安全边界
 
@@ -610,6 +620,8 @@ rows 元素：
 
 ## 9. 全部界面中文文案表
 
+> 说明：本章为 0.2.0 设计文案；插件/主题/预设相关行已不适用（子系统已删除或不再在设置页暴露）。当前设置页实际分组与文案见 `SettingsView.swift`。
+
 > 标点统一用中文全角；数字与单位之间不加空格（1.2M/s；容量按 Fmt.bytes 输出，如 89 GB）；英文技术名（CPU、TOP、GB）保留。
 
 ### 9.1 菜单栏 / 右键菜单 / tooltip
@@ -741,7 +753,7 @@ rows 元素：
 | 插件错误徽标 | 加载失败：{错误码} {原因} |
 | 权限行 | 通知 / 登录项 / 全磁盘访问 / 已开启 / 未开启 / 已拒绝 / 未知 / 去设置 |
 | 权限说明 | 全磁盘访问用于读取应用残留；不授权时部分残留无法统计。 |
-| 关于 | 版本 0.2.0（构建 1）/ 内置 mole：{版本} / 重新查看引导 / 退出 Otter |
+| 关于 | 版本号 / 本地原生运行，无网络请求 / 版权 |
 | 版权 | Otter · 个人项目 |
 
 ### 9.4 首启引导
@@ -770,7 +782,9 @@ rows 元素：
 
 见 7.2 文案表（标题/正文/点击行为）。
 
-### 9.6 插件
+### 9.6 插件（已删除）
+
+> 插件安装/校验/回退相关文案随插件系统删除，不再适用。
 
 见 8.7–8.9 文案与错误码。
 
@@ -779,7 +793,7 @@ rows 元素：
 | 码 | 场景 | 文案 |
 |---|---|---|
 | E01 | 服务未注入 | 数据服务未就绪 / 请重新构建后重试；清理与卸载暂不可用。 |
-| E02 | 内置 mole 缺失 | 找不到内置 mole，请重新安装 Otter。 |
+| E02 | 原生清理引擎初始化失败 | 清理引擎不可用，请重启 Otter。 |
 | E03 | 扫描超时 | 扫描时间过长，已停止。请重试或换一个目录。 |
 | E04 | 用户取消授权 | 已取消授权，没有做任何修改。 |
 | E05 | 权限不足 | 没有权限读取「{路径}」。可在系统设置中授予全磁盘访问。 |
@@ -797,6 +811,8 @@ rows 元素：
 
 ## 10. 与现有代码的接口对照
 
+> 本章为重构前的接口对照；插件/HUD 布局/空间/体检等行已随精简重构删除，当前实现以 `Sources/Otter` 与 `docs/ACCEPTANCE.md` 顶部说明为准。
+
 | 界面/能力 | 现成接口（以源码为准） | 备注 |
 |---|---|---|
 | 菜单栏标题 | StatusBarController.attributedTitle(ids:metrics:colorByLoad:)；Fmt.percent/rate | 预设 id、阈值色、降级需在此实现 |
@@ -804,7 +820,7 @@ rows 元素：
 | 指标数据 | SystemMetrics（cpuPercent、memUsedPercent/Bytes/TotalBytes、diskUsedPercent/Bytes/TotalBytes、upBytesPerSec、downBytesPerSec、topProcesses、uptime、coreCount、isReady） | AppState 2s 注入 |
 | HUD 数据 | AppState.metrics、AppState.hudVisible | HUD 可见时需 1s（D8） |
 | HUD 入口 | AppState.openMainSection(String) / openMainWindow() | 分区字符串用 MainSection.rawValue |
-| HUD 尺寸 | HUDWindow 400×520 + NSPanel 行为 | 已符合 |
+| HUD 尺寸 | HUDWindow 400×500 + NSPanel 行为 | 已符合 |
 | 清理 | Services.shared.clean: CleanServicing；CleanPlan/CleanCategory/CleanItem/CleanProgress/CleanResult | preview/run/cancel 完整 |
 | 卸载 | Services.shared.uninstall: UninstallServicing；AppItem/UninstallScan/LeftoverItem | trash(items) 不含应用本体（D2） |
 | 磁盘 | SystemMetrics.disk* | 分析服务缺失（D3） |
@@ -822,7 +838,7 @@ rows 元素：
 | 登录自启 | LoginItem.status / isEnabled / setEnabled(Bool)->Bool / statusText / detailText | 失败回滚与提示 |
 | 首启引导 | OnboardingController.shared.showIfNeeded()/show(force:)；UserDefaults「otterOnboarded」 | 与 AppDelegate 集成 |
 | 通知点击路由 | Notifications.onOpenSection + content.userInfo["section"] | StatusBarController 注入 |
-| 验收钩子 | 见附录 B（menubar/plugins/login-status/parse/trash-empty 已实现；缺启动打点/notify） | OTTER_SELFTEST_OUT 可落盘 |
+| 验收钩子 | 见附录 B（metrics/clean/menubar/disk/uninstall/uninstall-fixture 已实现） | OTTER_SELFTEST_OUT 可落盘 |
 
 ---
 
@@ -836,7 +852,7 @@ rows 元素：
 | D4 | 暂停采集、通知开关、引导重看等需要 Prefs/AppState 新键；App/AppState.swift、Core/Prefs.swift 无 teammate 写权限 | 右键菜单/设置缺项 | Lead 指定归属（建议 T3 授权改 Prefs/AppState，或本轮去掉「暂停采集」） |
 | D5 | 通知点击路由需要 UNUserNotificationCenterDelegate，Notifications.swift 在 T3 范围 | 点击通知无法跳转 | T3 实现 delegate + openMainSection 回调注入 |
 | D6 | 内置 n1/n8 改为 bundled manifest，但 v1 rows 是单列线性布局，与旧 WebView 网格视觉不同 | 用户观感变化 | 接受线性化（本版不追像素一致）；网格布局列 v1.1 |
-| D7 | 验收钩子（OTTER_SELFTEST=menubar/plugins/notify、OTTER_PLUGIN_DIR、启动打点）需改 AppDelegate/Bootstrap | 格式/启动时间难以自动断言 | Lead 统一实现附录 B 钩子（约 40 行） |
+| D7 | 验收钩子（OTTER_SELFTEST=metrics/clean/menubar/disk/uninstall/uninstall-fixture） | 格式/启动时间难以自动断言 | 已接线；启动打点仍未实现 |
 | D8 | HUD 1s / 空闲 10s 刷新：AppState 固定 2s，AppState.swift 无 teammate 写权限 | 性能与验收指标 | 与 D4 一并授权；否则按 2s 验收并在 ACCEPTANCE 标注偏差 |
 | D9 | 内存 footprint ≤25MB 对 SwiftUI HUD 偏紧（骨架现状未测） | 硬指标可能不达标 | 先按 25MB 验收；若实测平台下限更高，由 Lead 决定放宽到 30MB 并记录理由 |
 | D10 | 插件 colors/size 字段：T4 任务描述提到，实际 Plugins.swift 为 width/height/radius 且无 colors | 文档/实现可能漂移 | 以代码为准；colors 列入 v1.1，本版不使用 |
@@ -861,7 +877,7 @@ rows 元素：
 
 | # | 状态 | 说明 |
 |---|---|---|
-| D7 | 部分完成 | menubar/plugins/login-status/parse/trash-empty、OTTER_SELFTEST_OUT 已实现；OTTER_BOOT_LOG 与 notify 钩子未实现（设置页「发送测试」可人工替代通知验证） |
+| D7 | 完成（重构后重排） | metrics/clean/menubar/disk-fixture/disk-scan/uninstall/uninstall-fixture + OTTER_SELFTEST_OUT 已实现；plugins/parse/trash-empty 随子系统删除；OTTER_BOOT_LOG 未实现 |
 | D8 | 未完成 | AppState 采样仍 2s；HUD 1s 与空闲 10s 未达 SPEC |
 | D9 | 待实测 | footprint ≤25MB 尚未测；若平台下限更高由 Lead 决策 |
 
@@ -885,7 +901,7 @@ rows 元素：
 
 ### P0（没有就不算能用）
 
-菜单栏常驻 + 4 预设 + 格式规范（F1–F10）；HUD 400×520 + 5 指标 + TOP3 + 三入口 + 空/加载态；清理扫描/预览/勾选/确认/结果/通知（dry-run 验收）；卸载列表/扫描/勾选/确认/废纸篓（守护路径验收）；磁盘容量卡（分析为 P1）；登录自启；通知；首启引导 3 步；设置（菜单栏/通用/权限/关于）；插件 v1 manifest 加载/启用/安装校验/回退；footprint/CPU/启动/包体硬指标。
+菜单栏常驻 + 4 预设 + 格式规范（F1–F10）；HUD 400×500 + 5 指标 + TOP3 + 三入口 + 空/加载态；清理扫描/预览/勾选/确认/结果/通知（dry-run 验收）；卸载列表/扫描/勾选/确认/废纸篓（守护路径验收）；磁盘容量卡（分析为 P1）；登录自启；通知；首启引导 3 步；设置（监控与菜单栏/阈值告警/通用/清理白名单/关于）；footprint/CPU/启动/包体硬指标。
 
 ### P1
 
@@ -950,41 +966,31 @@ rows 元素：
 | 86400 | 1天0小时 |
 | 3d14h | 3天14小时 |
 
-## 附录 B：验收钩子（建议实现，见 D7）
+## 附录 B：验收钩子（当前实现）
 
 | 钩子 | 行为 |
 |---|---|
-| OTTER_SELFTEST=metrics | 已有：输出一行指标 JSON |
-| OTTER_SELFTEST=clean | 已有：dry-run 分类数与总大小 JSON |
-| OTTER_SELFTEST=uninstall | 已有：应用数 + 首个应用残留数 JSON |
-| OTTER_SELFTEST=menubar（建议） | 用固定合成数据（正常/全 0/全 100/未就绪/1.5G/s）逐预设渲染，输出 JSON 数组：preset、text、width、colors、images、degraded |
-| OTTER_SELFTEST=plugins（建议） | 扫描内置+用户插件，输出 [{id,path,valid,errors[]}] |
-| OTTER_SELFTEST=notify（建议） | 发送一条示例本地通知（仅验收用），验证通知通道与点击路由 |
-| OTTER_PLUGIN_DIR=（建议） | 覆盖用户插件目录（默认 ~/Library/Application Support/Otter/plugins），便于沙箱内用 /tmp 夹具验收插件 |
-| OTTER_BOOT_LOG=1（建议） | 启动时输出「[otter] ready {N}ms」（main 到 statusBar.install 完成） |
+| OTTER_SELFTEST=metrics | 真实采样两次（间隔 1.2s 差分），输出 CPU/内存/磁盘/网络/TOP 进程 JSON |
+| OTTER_SELFTEST=clean | 原生 `NativeCleanService.preview()` 只读预览：分类/条目/字节 + `readOnly=true`、`trash=system` |
+| OTTER_SELFTEST=menubar | `MenuBarFormat.selfTestJSON`：dual / zero / full / net / reordered / empty |
+| OTTER_SELFTEST=disk-fixture | `/tmp` fixture：稀疏文件/硬链接/符号链接，断言只按实际占用统计 |
+| OTTER_SELFTEST=disk-scan | 扫描 `OTTER_DISK_PATH`（默认主目录），输出 bytes/files/top |
+| OTTER_SELFTEST=uninstall | 真实应用枚举 + 首个应用残留扫描 |
+| OTTER_SELFTEST=uninstall-fixture | `/tmp` 假 app + 假 home：枚举 → 扫描 → 移入系统废纸篓 |
+| OTTER_SELFTEST_OUT=<path> | 任意自测模式把同一行 JSON 落盘 |
+| OTTER_DISK_PATH=<path> | disk-scan 的扫描目标 |
+| OTTER_UNINSTALL_TEST_APPS / TEST_HOME / TEST_REMOVE_AFTER_TRASH | 卸载自测的 fixture 覆盖（绝不触碰真实应用） |
 
-### 附录 B.1 实际可用钩子（2026-10-31 核对）
-
-| 钩子 | 实际行为 |
-|---|---|
-| OTTER_SHOW_HUD=1 / OTTER_SHOW_MAIN=1 / OTTER_MAIN_SECTION=clean|uninstall|disk|settings | 启动 1s 后打开对应窗口 |
-| OTTER_NO_ONBOARD=1 | 跳过首启引导（验收常用） |
-| OTTER_LOGIN_OFF=1 | 启动时关闭登录项（避免开发环境污染） |
-| OTTER_SELFTEST=metrics / clean / uninstall / parse / trash-empty | Bootstrap 模式；stdout 打印一行 JSON；OTTER_SELFTEST_OUT 可同时落盘 |
-| OTTER_SELFTEST=menubar | MenuBarFormat.selfTestJSON：字段 dual / zero / full / net / reordered / empty（纯文本断言，不含宽度/颜色） |
-| OTTER_SELFTEST=plugins | PluginStore.selfTestJSON：校验 OTTER_PLUGIN_DIR 下 *.json，输出 valid/rejected（仅解码与 id/rows 非空，不做完整 validate） |
-| OTTER_SELFTEST=login-status | 输出 {"mode":"login-status","enabled":true|false} |
-| OTTER_SELFTEST_INPUT | parse 模式的输入文件路径 |
-| OTTER_SELFTEST_RAW | clean 模式把 dry-run 原始文本落盘 |
-| OTTER_PLUGIN_DIR | 仅 plugins 模式校验目录用；**不是**加载目录覆盖 |
-| 未实现 | OTTER_BOOT_LOG（启动打点）、notify（通知通道用设置页「发送测试」人工验证） |
+已删除：`parse`、`trash-empty`、`plugins`（插件系统/SafeTrashService/mole 均随重构移除）。
+约定：所有模式 stdout 打印一行排序后的 JSON，退出码 0；未知模式输出
+`{"ok":false,"error":"未知自测模式"}`。测试侧契约见 `tests/README.md`。
 
 ## 附录 C：术语
 
 | 术语 | 含义 |
 |---|---|
-| 状态面板 / HUD | 点击菜单栏弹出的 400×520 浮层 |
-| 主界面 | 960×660 的四分区窗口 |
+| 状态面板 / HUD | 点击菜单栏弹出的 400×500 浮层 |
+| 主界面 | 920×640 的四分区窗口 |
 | 预设 | 菜单栏的 4 种显示方案 |
 | 插件 | 声明式 HUD manifest（v1 仅 HUD） |
 | 残留 | 应用卸载后留在 ~/Library 等处的文件 |

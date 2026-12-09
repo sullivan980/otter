@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""OTTER_SELFTEST=metrics 输出断言（只读）。
+"""OTTER_SELFTEST=metrics 输出断言（只读，真实采样）。
 
 判定：ok=true；CPU 0-100、内存总量>0、磁盘>0、上传/下载>=0；
 并交叉校验 sysctl hw.memsize / hw.ncpu 与 statvfs("/")，防止占位数据蒙混。

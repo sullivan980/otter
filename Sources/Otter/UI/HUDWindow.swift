@@ -19,7 +19,7 @@ final class HUDWindow: NSPanel {
     }
 }
 
-/// HUD 窗口控制器：固定 400×520，锚定菜单栏图标正下方。
+/// HUD 窗口控制器：固定 400×500，锚定菜单栏图标正下方。
 /// 懒加载：启动时不创建 NSPanel / NSHostingView，收起时释放 contentView，保证空闲零 SwiftUI 内存占用。
 final class HUDWindowController {
     private var panel: HUDWindow?

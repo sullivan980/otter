@@ -33,7 +33,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         bootstrapServices()
 
-        // 验收自测入口：OTTER_SELFTEST=uninstall|uninstall-fixture 跑一次并退出（只读 / fixture）。
+        // 验收自测入口：OTTER_SELFTEST=metrics|clean|menubar|disk-fixture|disk-scan|uninstall|uninstall-fixture 跑一次并退出（只读 / fixture）。
         if let mode = ProcessInfo.processInfo.environment["OTTER_SELFTEST"] {
             runSelfTest(mode: mode)
         }

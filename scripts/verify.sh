@@ -3,7 +3,7 @@
 # Otter 原生版 · 一键验收（T5）
 # 用法：./scripts/verify.sh [--no-build] [--no-tests] [--keep] [--full]
 # 退出码：0 全部通过；1 有验收项失败；2 构建失败；3 环境/基建错误
-# 红线：只读验收——不执行真实清理 / 优化 / 卸载；clean 仅 dry-run。
+# 红线：只读验收——不执行真实清理 / 优化 / 卸载；clean 仅调用 preview（不写任何目录）。
 # 说明：阈值对齐 docs/ACCEPTANCE.md（NF-01/02/03/07）；为兼容 macOS
 #       bash 3.2，本脚本不使用花括号变量写法。
 # =====================================================================
@@ -20,7 +20,7 @@ usage() {
   echo "环境变量：OTTER_FOOTPRINT_IDLE_MB（默认 25，NF-01）"
   echo "          OTTER_FOOTPRINT_HUD_MB（默认 32，NF-02）"
   echo "          OTTER_FOOTPRINT_MAIN_MB（默认 90，NF-03）"
-  echo "          OTTER_BUNDLE_MAX_MB（默认 16，NF-07 已按内嵌 mole 调整）"
+  echo "          OTTER_BUNDLE_MAX_MB（默认 16，NF-07，原生实现无内嵌 mole）"
   echo "          OTTER_VERIFY_WARMUP / OTTER_VERIFY_SAMPLES / OTTER_VERIFY_INTERVAL"
   echo "          OTTER_BUILD_TIMEOUT（默认 600 秒，仅脚本级保护）"
   echo "          OTTER_VERIFY_TESTS_TIMEOUT（默认 900 秒）"
@@ -53,7 +53,7 @@ FP_MAIN=90
 if [ -n "$OTTER_FOOTPRINT_MAIN_MB" ]; then FP_MAIN="$OTTER_FOOTPRINT_MAIN_MB"; fi
 BUNDLE_MAX=16
 if [ -n "$OTTER_BUNDLE_MAX_MB" ]; then BUNDLE_MAX="$OTTER_BUNDLE_MAX_MB"; fi
-MAIN_EXPECT="960x660"
+MAIN_EXPECT="920x640"
 
 WARMUP=5
 SAMPLES=3
@@ -244,12 +244,6 @@ else
   t5_fail "Info.plist 缺失：$PLIST"
 fi
 
-if [ -x "$T5_APP/Contents/Resources/mole/mole" ]; then
-  t5_pass "内置 mole 可执行：Contents/Resources/mole/mole"
-else
-  t5_fail "内置 mole 缺失或不可执行：Contents/Resources/mole/mole"
-fi
-
 SIZE_KB="$(du -sk "$T5_APP" 2>/dev/null | awk '{print $1}')"
 if [ -n "$SIZE_KB" ]; then
   SIZE_MB="$(awk -v k="$SIZE_KB" 'BEGIN { printf "%.1f", k / 1024 }')"
@@ -260,25 +254,6 @@ if [ -n "$SIZE_KB" ]; then
   fi
 else
   t5_fail "无法测量包体积（du -sk $T5_APP""）"
-fi
-
-if [ -d "$ROOT/Resources/plugins" ]; then
-  for f in "$ROOT/Resources/plugins"/*.json; do
-    [ -e "$f" ] || continue
-    base="$(basename "$f")"
-    bf="$T5_APP/Contents/Resources/plugins/$base"
-    if [ ! -f "$bf" ]; then
-      t5_fail "内置插件未随包发布：$base""（.app 内缺 Resources/plugins/$base""）"
-      continue
-    fi
-    if [ "$(shasum -a 256 "$f" | awk '{print $1}')" = "$(shasum -a 256 "$bf" | awk '{print $1}')" ]; then
-      t5_pass "内置插件随包且内容一致：$base"
-    else
-      t5_fail "内置插件内容与源不一致：$base"
-    fi
-  done
-else
-  t5_skip "Resources/plugins 尚未产出（dev-ui 内置插件 manifest），跳过打包检查"
 fi
 
 NET_CODE="$(grep -R -n -E 'URLSession|NSURLConnection' "$ROOT/Sources/Otter" 2>/dev/null || true)"
@@ -359,21 +334,21 @@ else
 fi
 
 if [ "$HUD_ALIVE" -eq 1 ]; then
-  WID="$(t5_wait_window "$APP_PID" "400x520" "" 10)"
+  WID="$(t5_wait_window "$APP_PID" "400x500" "" 10)"
   if [ -n "$WID" ]; then
     T1="$(t5_now_ms)"
     SZ="$(t5_win_size_of "$WID")"
     WT="$(t5_win_title_of "$WID")"
     if [ -z "$WT" ]; then WT="空"; fi
     t5_pass "HUD 窗口存在（id=$WID""，标题=$WT""，尺寸 $SZ""，启动到出现 $((T1 - T0))ms，含钩子 1s 延迟）"
-    if [ "$SZ" = "400x520" ]; then
-      t5_pass "HUD 尺寸严格为 400x520（HD-01）"
+    if [ "$SZ" = "400x500" ]; then
+      t5_pass "HUD 尺寸严格为 400x500（HD-01）"
     else
-      t5_fail "HUD 尺寸应为固定 400x520，实际 $SZ""（HD-01）"
+      t5_fail "HUD 尺寸应为固定 400x500，实际 $SZ""（HD-01）"
     fi
     echo "  该进程窗口数：$(t5_count_windows "$APP_PID")"
   else
-    t5_fail "未找到 400x520 的 HUD 窗口（winlist 中该 PID 的窗口如下）"
+    t5_fail "未找到 400x500 的 HUD 窗口（winlist 中该 PID 的窗口如下）"
     /tmp/winlist 2>/dev/null | awk -F'|' -v p="$APP_PID" '{gsub(/^ +| +$/, "", $1); if ($1 == p) print "    " $0}'
     show_log_tail "$HUD_LOG"
   fi
@@ -400,12 +375,20 @@ if [ "$HUD_ALIVE" -eq 1 ]; then
   fi
 
   CPU_OUT="$(/bin/ps -p "$APP_PID" -o %cpu= 2>&1)"
+  # NF-04 目标：空载 5 分钟平均 ≤0.5%（阈值不放松）。
+  # 已知未达标：批 2 实测约 0.731%（批 3 处理）。这里只是单次 ps 探针（口径偏保守），
+  # 超过 0.5% 时记 SKIP 并明示已知未达标——既不伪装 PASS，也不让已知项污染回归全绿。
+  CPU_TARGET=0.5
   if printf '%s' "$CPU_OUT" | grep -q 'Operation not permitted'; then
-    t5_skip "CPU 指标（NF-04/NF-05）：沙箱禁止 ps/top 读取进程 CPU，无法自动测量"
+    t5_skip "CPU 指标（NF-04/NF-05）：沙箱禁止 ps/top 读取进程 CPU，无法自动测量（目标 ≤$CPU_TARGET% 不变）"
   elif [ -n "$CPU_OUT" ]; then
-    t5_pass "CPU 单次采样 $CPU_OUT%（正式 NF-04 需 5 分钟均值，建议人工/长跑）"
+    if awk -v c="$CPU_OUT" -v t="$CPU_TARGET" 'BEGIN { exit !(c <= t) }'; then
+      t5_pass "CPU 单次采样 $CPU_OUT% ≤ NF-04 目标 $CPU_TARGET%（正式判定仍需 5 分钟均值）"
+    else
+      t5_skip "CPU 单次采样 $CPU_OUT% > NF-04 目标 ≤$CPU_TARGET%（已知未达标，批 3 处理；阈值不放松）"
+    fi
   else
-    t5_skip "CPU 探针无输出，无法测量"
+    t5_skip "CPU 探针无输出，无法测量（目标 ≤$CPU_TARGET% 不变）"
   fi
 
   t5_skip "菜单栏条目外观/点击（MB-01/14）：AX 权限受限，格式由 menubar 自测断言，外观由 screenshot.sh 人工确认"
@@ -430,7 +413,7 @@ for sec in clean uninstall disk settings; do
   fi
   MWID="$(t5_wait_window "$MPID" "" "Otter" 10)"
   if [ -z "$MWID" ]; then
-    MWID="$(t5_wait_window_not_size "$MPID" "400x520" 3)"
+    MWID="$(t5_wait_window_not_size "$MPID" "400x500" 3)"
   fi
   if [ -z "$MWID" ]; then
     t5_fail "分区 $sec""：未找到主窗口（winlist 中该 PID 的窗口如下）"

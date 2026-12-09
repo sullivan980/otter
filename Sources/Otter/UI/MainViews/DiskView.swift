@@ -621,3 +621,98 @@ struct DiskView: View {
         NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: entry.path)])
     }
 }
+
+extension DiskViewModel {
+    /// 真实路径（realpath）：/tmp 等符号链接目录会被解析成 /private/tmp，
+    /// 保证 walk 的前缀裁剪与 FileManager.enumerator 返回的路径一致。
+    private static func canonicalPath(_ path: String) -> String {
+        guard let resolved = realpath(path, nil) else { return path }
+        defer { free(resolved) }
+        return String(cString: resolved)
+    }
+
+    private static func encodeSelfTest(_ object: [String: Any]) -> String {
+        guard let data = try? JSONSerialization.data(withJSONObject: object, options: [.sortedKeys]),
+              let text = String(data: data, encoding: .utf8) else {
+            return "{\"mode\":\"disk\",\"ok\":false,\"error\":\"JSON 序列化失败\"}"
+        }
+        return text
+    }
+
+    /// 自测：fixture 覆盖稀疏文件/硬链接/符号链接，断言只按实际占用统计。
+    static func fixtureSelfTestJSON() -> String {
+        let fm = FileManager.default
+        let root = "/tmp/otter-disk-fixture"
+        try? fm.removeItem(atPath: root)
+        try? fm.createDirectory(atPath: root, withIntermediateDirectories: true)
+        fm.createFile(atPath: root + "/real.bin", contents: Data(count: 1_000_000))
+        try? fm.linkItem(atPath: root + "/real.bin", toPath: root + "/hardlink.bin")
+        // 2GB 稀疏文件：逻辑大小 2GB，实际占用接近 0（只按 allocated size 统计）。
+        fm.createFile(atPath: root + "/sparse.bin", contents: Data())
+        if let fh = FileHandle(forWritingAtPath: root + "/sparse.bin") {
+            fh.truncateFile(atOffset: 2_000_000_000)
+            fh.closeFile()
+        }
+        // 指向 /System 的符号链接，不应被跟随。
+        try? fm.createSymbolicLink(atPath: root + "/syslink", withDestinationPath: "/System")
+
+        // 先解析符号链接：/tmp 在 macOS 上指向 /private/tmp，否则 walk 的相对路径前缀会错位。
+        let scanRoot = URL(fileURLWithPath: canonicalPath(root))
+        let result = walk(url: scanRoot, limit: 1_000_000,
+                          isCancelled: { false }, onProgress: { _, _ in })
+        let real = (try? fm.attributesOfItem(atPath: root + "/real.bin")[.size] as? Int64) ?? 0
+        let sparseLogical = (try? fm.attributesOfItem(atPath: root + "/sparse.bin")[.size] as? Int64) ?? 0
+        let hardlinkCountedOnce = result.totalFiles == 2
+        let sparseExcluded = result.totalBytes < 1_500_000
+        let symlinkSkipped = !result.entries.contains { $0.name == "syslink" }
+        let ok = result.error == nil && hardlinkCountedOnce && sparseExcluded && symlinkSkipped
+        return encodeSelfTest([
+            "mode": "disk-fixture",
+            "ok": ok,
+            "bytes": result.totalBytes,
+            "files": result.totalFiles,
+            "logicalRealFile": real,
+            "logicalSparseFile": sparseLogical,
+            "hardlinkCountedOnce": hardlinkCountedOnce,
+            "sparseExcluded": sparseExcluded,
+            "symlinkSkipped": symlinkSkipped,
+            "error": result.error ?? ""
+        ])
+    }
+
+    /// 自测：扫描指定目录并输出总量 + 前 10 项，用于和 du 对照。
+    static func selfTestJSON(path: String) -> String {
+        let url = URL(fileURLWithPath: (path as NSString).expandingTildeInPath)
+        var isDir: ObjCBool = false
+        let exists = FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir)
+        guard exists, isDir.boolValue else {
+            return encodeSelfTest([
+                "mode": "disk-scan",
+                "ok": false,
+                "path": url.path,
+                "bytes": 0,
+                "files": 0,
+                "truncated": false,
+                "error": exists ? "目标不是目录：\(url.path)" : "目录不存在：\(url.path)"
+            ])
+        }
+        // 先解析符号链接：/tmp 在 macOS 上指向 /private/tmp，否则 walk 的相对路径前缀会错位。
+        let scanRoot = URL(fileURLWithPath: canonicalPath(url.path))
+        let result = walk(url: scanRoot, limit: 1_000_000,
+                          isCancelled: { false }, onProgress: { _, _ in })
+        let top = result.entries.prefix(10).map { entry -> [String: Any] in
+            ["name": entry.name, "bytes": entry.bytes, "isDir": entry.isDir]
+        }
+        return encodeSelfTest([
+            "mode": "disk-scan",
+            "ok": result.error == nil,
+            "path": url.path,
+            "scannedPath": scanRoot.path,
+            "bytes": result.totalBytes,
+            "files": result.totalFiles,
+            "truncated": result.truncated,
+            "top": Array(top),
+            "error": result.error ?? ""
+        ])
+    }
+}

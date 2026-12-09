@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""OTTER_SELFTEST=clean 输出断言（只读 dry-run 结果）。
+"""OTTER_SELFTEST=clean 输出断言（原生清理只读预览）。
 
-实际输出字段（dev-data）：mode / ok / categories / nonEmptyCategories /
-items / totalBytes / duration_ms / summary_* / categories_detail。
-判定：ok=true、分类数>0、总大小>=0。
+实际输出字段：mode / ok / engine / readOnly / trash / categories / items /
+totalBytes / potential_bytes / duration_ms / categories_detail。
+判定：ok=true、分类数>0、总大小>=0；并断言「只读 + 普通项移入系统废纸篓」
+（批 1 后的语义，不再有应用内回收站）。
 """
 import json
 import sys
@@ -80,6 +81,11 @@ def main():
     items_key, items = pick(obj, ["items", "item_count"])
     if items_key is not None and is_num(items):
         ok(items >= 0, "条目数 >= 0（字段 %s，实际 %r）" % (items_key, items))
+
+    ok(obj.get("readOnly") is True, "自测只做预览、不产生写操作（readOnly=%r）" % (obj.get("readOnly"),))
+    ok(obj.get("trash") == "system",
+       "普通项语义为系统废纸篓（trash=%r，批 1 后不再有应用内回收站）" % (obj.get("trash"),))
+    ok(obj.get("engine") == "native", "清理引擎为原生实现（engine=%r）" % (obj.get("engine"),))
 
     detail = obj.get("categories_detail")
     if isinstance(detail, list) and detail:

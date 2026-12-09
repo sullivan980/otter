@@ -1,5 +1,5 @@
 #!/bin/bash
-# T5 · OTTER_SELFTEST=metrics 断言（只读）
+# T5 · OTTER_SELFTEST=metrics 断言（只读真实采样）
 set -o pipefail
 DIR="$(cd "$(dirname "$0")" && pwd)"
 source "$DIR/lib.sh"

@@ -1,5 +1,6 @@
 #!/bin/bash
 # T5 · OTTER_SELFTEST=menubar 菜单栏格式断言（只读，无需 AX 权限）
+# 由 MenuBarFormat.selfTestJSON() 生成样例，不启动 GUI、不依赖偏好。
 set -o pipefail
 DIR="$(cd "$(dirname "$0")" && pwd)"
 source "$DIR/lib.sh"

@@ -1,6 +1,7 @@
 import Foundation
 
 func bootstrapServices() {
+    importLaunchEnvironmentArguments()
     Services.shared.clean = NativeCleanService()
     Services.shared.uninstall = UninstallService()
 
@@ -21,20 +22,132 @@ func bootstrapServices() {
     OtterLog.shared.add("启动 Otter v\(v)")
 }
 
+/// 验收/自测参数桥：LaunchServices 的 `open --args -OTTER_X=Y` 不会进入进程环境变量，
+/// 这里在启动时统一转成 OTTER_* 环境变量，让 GUI/自测钩子不依赖 main.swift 的旧映射。
+private func importLaunchEnvironmentArguments() {
+    for arg in CommandLine.arguments where arg.hasPrefix("-OTTER_") {
+        let body = String(arg.dropFirst(1))
+        if let eq = body.firstIndex(of: "=") {
+            let key = String(body[..<eq])
+            let value = String(body[body.index(after: eq)...])
+            setenv(key, value, 1)
+        } else {
+            setenv(body, "1", 1)
+        }
+    }
+}
+
 // MARK: - 验收自测入口（AppDelegate 在 OTTER_SELFTEST 存在时调用，完成后自行 exit）
 //
-// 支持模式（红线：只读扫描，不执行真实清理；fixture 只操作 /tmp 下自建的假 app）：
+// 支持模式（红线：只读扫描，不执行真实清理；fixture 只操作 /tmp 下自建数据）：
+// - metrics：真实采样两次（间隔 1.2s 用于差分），打印 CPU/内存/磁盘/网络数值；
+// - clean：原生清理只读预览（分类/条目/大小），绝不删除或移入废纸篓；
+// - menubar：菜单栏标题格式（不补零/单位/空态/顺序）；
+// - disk-fixture：/tmp fixture 覆盖稀疏文件、硬链接、符号链接，断言只按实际占用统计；
+// - disk-scan：扫描 OTTER_DISK_PATH（默认用户主目录）并输出总量 + 前 10 项；
 // - uninstall：列出真实应用并扫描第一个应用的关联残留；
 // - uninstall-fixture：在 /tmp 自建假 app + 假 home 残留，验证「枚举 → 扫描 → 移入废纸篓」。
 
 func runSelfTest(mode: String) {
     switch mode {
+    case "metrics":
+        runSelfTestMetrics()
+    case "clean":
+        runSelfTestClean()
+    case "menubar":
+        emitSelfTestRawJSON(MenuBarFormat.selfTestJSON())
+    case "disk-fixture":
+        emitSelfTestRawJSON(DiskViewModel.fixtureSelfTestJSON())
+    case "disk-scan":
+        let path = ProcessInfo.processInfo.environment["OTTER_DISK_PATH"] ?? NSHomeDirectory()
+        emitSelfTestRawJSON(DiskViewModel.selfTestJSON(path: path))
     case "uninstall":
         runSelfTestUninstall()
     case "uninstall-fixture":
         runSelfTestUninstallFixture()
     default:
         emitSelfTestJSON(["mode": mode, "ok": false, "error": "未知自测模式"])
+    }
+}
+
+// MARK: - metrics（只读）
+
+private func runSelfTestMetrics() {
+    let sampler = RealMetricsSampler()
+    // 第一次采样建立 CPU/网络/进程差分基线；间隔一小段时间后取真实增量。
+    _ = sampler.sample()
+    Thread.sleep(forTimeInterval: 1.2)
+    let m = sampler.sample()
+
+    let top = m.topProcesses.map { process -> [String: Any] in
+        [
+            "pid": Int(process.id),
+            "name": process.name,
+            "cpu": roundTo(process.cpuPercent, 1),
+            "mem": Int64(process.memBytes)
+        ]
+    }
+
+    var dict: [String: Any] = [
+        "mode": "metrics",
+        "ok": m.isReady,
+        "cpu": roundTo(m.cpuPercent, 1),
+        "mem_used_pct": roundTo(m.memUsedPercent, 1),
+        "mem_used": Int64(m.memUsedBytes),
+        "mem_total": Int64(m.memTotalBytes),
+        "disk_used_pct": roundTo(m.diskUsedPercent, 1),
+        "disk_used": m.diskUsedBytes,
+        "disk_total": m.diskTotalBytes,
+        "down": Int64(m.downBytesPerSec.rounded()),
+        "up": Int64(m.upBytesPerSec.rounded()),
+        "cores": m.coreCount,
+        "uptime": Int64(m.uptime),
+        "top": top,
+        "machine_mem_total": Int64(ProcessInfo.processInfo.physicalMemory)
+    ]
+    // 合法性保护：自测输出必须让验收脚本能直接断言。
+    if m.cpuPercent < 0 || m.cpuPercent > 100 { dict["cpu_warning"] = "out_of_range" }
+    if m.memTotalBytes == 0 { dict["mem_warning"] = "total_bytes_zero" }
+    emitSelfTestJSON(dict)
+}
+
+// MARK: - clean（原生只读预览）
+
+private func runSelfTestClean() {
+    let service = NativeCleanService()
+    service.callbackQueue = DispatchQueue(label: "com.ottermac.selftest.clean", qos: .userInitiated)
+
+    let started = Date()
+    guard let outcome = waitForAsync(timeout: 120, { done in
+        service.preview(onLine: { _ in }, completion: { done($0) })
+    }) else {
+        emitSelfTestJSON(["mode": "clean", "ok": false, "error": "预览超时（120s）"])
+        return
+    }
+    let duration = Int(Date().timeIntervalSince(started) * 1000)
+
+    switch outcome {
+    case .failure(let error):
+        emitSelfTestJSON(["mode": "clean", "ok": false, "error": error.localizedDescription,
+                          "duration_ms": duration])
+    case .success(let plan):
+        emitSelfTestJSON([
+            "mode": "clean",
+            "ok": true,
+            "engine": "native",
+            // 批 1 后的语义：普通项移入系统废纸篓（Finder 可恢复），系统缓存提权直删。
+            // 本自测只做预览，不产生任何写操作。
+            "readOnly": true,
+            "trash": "system",
+            "categories": plan.categories.count,
+            "items": plan.categories.reduce(0) { $0 + $1.items.count },
+            "totalBytes": plan.totalBytes,
+            "potential_bytes": plan.potentialBytes ?? plan.totalBytes,
+            "duration_ms": duration,
+            "categories_detail": plan.categories.map { category -> [String: Any] in
+                ["title": category.title, "bytes": category.bytes, "items": category.items.count]
+            }
+        ])
     }
 }
 
@@ -202,6 +315,21 @@ private func waitForAsync<T>(timeout: TimeInterval,
     }
     guard semaphore.wait(timeout: .now() + timeout) == .success else { return nil }
     return value
+}
+
+/// 把内部生成的 JSON 字符串归一化后统一输出（保证键排序 + 尊重 OTTER_SELFTEST_OUT）。
+private func emitSelfTestRawJSON(_ raw: String) {
+    guard let data = raw.data(using: .utf8),
+          let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+        emitSelfTestJSON(["mode": "unknown", "ok": false, "error": "自测 JSON 解析失败"])
+        return
+    }
+    emitSelfTestJSON(object)
+}
+
+private func roundTo(_ value: Double, _ places: Int) -> Double {
+    let scale = pow(10.0, Double(places))
+    return (value * scale).rounded() / scale
 }
 
 /// 打印一行 JSON（键排序保证可复现），并在 OTTER_SELFTEST_OUT 指定时落盘。

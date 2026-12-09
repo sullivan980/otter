@@ -7,13 +7,20 @@
 | 作者 | 产品经理（T1） |
 | 对应规格 | docs/SPEC.md v1.0 |
 | 被测版本 | Otter 0.2.0（构建 1，arm64，macOS 13+） |
-| 核对时点 | 2026-10-31 15:55（实现已落地钩子/插件/暂停/排序；见 §10 调整） |
+| 核对时点 | 2026-12 测试基建批 2（插件/回收站已删；见顶部实现现状） |
 | 测试机 | macOS 27.2、Apple Silicon、逻辑分辨率 1800×1169（物理 3024×1964 Retina）、菜单栏高约 39 |
 | 测试基建 | /tmp/winlist（窗口列表）、/tmp/footprint（phys_footprint）、screencapture、scripts/build.sh |
 | 状态 | 待执行 |
 
 > 本矩阵的每一项都必须可复现、可判定、可留证。判定只有三种：**PASS / FAIL / BLOCKED（附原因与责任人）**。
 > 编号规则：MB=菜单栏、HD=HUD、CL=清理、UN=卸载、DK=磁盘、ST=设置、OB=引导、NT=通知、PL=插件、LC=生命周期、BD=边界、NF=非功能、SR=安全红线、CP=兼容。
+
+> **实现现状（2026-12，测试基建批 2 更新）**：本矩阵是 0.2.0 设计稿，当前代码已精简重构，执行时以下列口径为准：
+> - **清理**：原生 `NativeCleanService.preview()` 只读预览；普通项**移入系统废纸篓**，系统缓存提权直删；无 mole、无应用内回收站。CL 用例中所有 mole dry-run 表述按此替换。
+> - **HUD 固定 400×500**（`HUDWindow.swift`）；`400×520` 仅存在于历史文档，不再适用。
+> - **插件系统已删除**：PL-01..PL-19、ST-08/09/16、BD-24..27、SR-05/06、NF-08 的插件打包检查均已废除；对应自动化脚本已从 tests/ 移除。
+> - **主题 A–E 与 4 个菜单栏预设**不再在设置页暴露（菜单栏按指标勾选渲染）；MB-02/03/05/19 等预设类用例为历史设计，不再作为门禁。
+> - 自动化现状：`tests/run_all.sh` 7 个脚本全绿；`scripts/verify.sh` 保留 footprint / HUD 尺寸 / 无网络 / 主界面四分区检查，CPU NF-04 目标 ≤0.5% 保留但当前已知未达标（批 3 处理）。
 
 ---
 
@@ -90,7 +97,7 @@ pkill -f 'Otter.app/Contents/MacOS/Otter' 2>/dev/null || true
 ~~~
 
 说明：
-- 窗口识别：主窗口标题为 Otter、尺寸 960×660（最小 760×520）；HUD 为 Otter 进程的 400×520 无边框窗口（标题可能为空）。
+- 窗口识别：主窗口标题为 Otter、尺寸 920×640（最小 760×520）；HUD 为 Otter 进程的 400×500 无边框窗口（标题可能为空）。
 - 菜单栏条目不在 /tmp/winlist 中，用全屏截图裁剪顶部右侧区域验证：
   screencapture -x -R 1400,0,400,40 /tmp/otter2-evidence/MB-01/menubar.png
 - 深色：osascript -e 'tell application "System Events" to tell appearance preferences to set dark mode to true'（测试后设回 false）。
@@ -129,7 +136,7 @@ pkill -f 'Otter.app/Contents/MacOS/Otter' 2>/dev/null || true
 
 | ID | P | 验收项 | 判定标准 | 验证方法 |
 |---|---|---|---|---|
-| HD-01 | P0 | 固定尺寸 | HUD 窗口恒为 400×520，拖动/缩放无效，无滚动条 | /tmp/winlist 查尺寸；尝试缩放 |
+| HD-01 | P0 | 固定尺寸 | HUD 窗口恒为 400×500，拖动/缩放无效，无滚动条 | /tmp/winlist 查尺寸；尝试缩放 |
 | HD-02 | P0 | 区块齐全 | 头部、CPU、内存/磁盘、网络、TOP 进程、三按钮全部可见，无裁切 | 截图逐区块核对 SPEC 4.2 |
 | HD-03 | P0 | 指标正确 | CPU%、内存已用/总量、磁盘已用/总量、上下行速率与活动监视器/系统状态一致（容差：CPU ±5 个百分点，内存/磁盘 ±2%，速率 ±20%） | 与活动监视器同屏截图对比 |
 | HD-04 | P0 | TOP3 | 显示 CPU 最高的 3 个进程，降序；名称截断但 tooltip 完整 | 与活动监视器前 3 对比；悬停 tooltip |
@@ -151,17 +158,17 @@ pkill -f 'Otter.app/Contents/MacOS/Otter' 2>/dev/null || true
 | ID | P | 验收项 | 判定标准 | 验证方法 |
 |---|---|---|---|---|
 | CL-01 | P0 | 空态 | 首次进入显示「先扫一遍…」+ 开始扫描 + 只读说明 | OTTER_SHOW_MAIN=1 OTTER_MAIN_SECTION=clean 截图 |
-| CL-02 | P0 | 扫描（dry-run） | 点击开始扫描后调用 preview（mole clean --dry-run），无任何写操作 | 扫描前后对比 ~/.Trash 与缓存目录 mtime；日志确认参数含 --dry-run |
+| CL-02 | P0 | 扫描（只读预览） | 点击开始扫描后调用 preview（原生只读遍历），无任何写操作 | 扫描前后对比 ~/.Trash 与缓存目录 mtime |
 | CL-03 | P0 | 扫描进度/阶段 | 显示「正在扫描…」、阶段文案、已用时间，3s 后出现慢提示 | 录制前 5s；截图 |
-| CL-04 | P0 | 可取消 | 扫描中点取消即停止，回到空闲态，无残留进程 | 扫描 2s 后取消；pgrep mole 应无残留 |
-| CL-05 | P0 | 预览分类 | 分类列表含标题、大小、条数；可展开项目；总大小 = 各分类之和 | 截图 + 对照 mole dry-run 文本（日志） |
+| CL-04 | P0 | 可取消 | 扫描中点取消即停止，回到空闲态，无残留线程/进程 | 扫描 2s 后取消；进程存活且回到 idle |
+| CL-05 | P0 | 预览分类 | 分类列表含标题、大小、条数；可展开项目；总大小 = 各分类之和 | 截图 + 对照 OTTER_SELFTEST=clean 的 categories_detail |
 | CL-06 | P0 | 勾选三态 | 分类全选/半选/未选正确；子项联动；已选总大小实时更新 | 勾选若干分类/子项，截图与数值核对 |
 | CL-07 | P0 | 全选/清空 | 一键全选、取消全选；已选 0 时「清理」禁用 | 点击按钮并截图 |
 | CL-08 | P0 | 二次确认 | 点清理弹模态，文案与 SPEC 9.3 一致；取消后不执行 | 截图；点取消后确认无 run 调用（日志） |
 | CL-09 | P0 | 空计划 | 0 项时显示「没有需要清理的内容」+ 再扫一次，不显示清理按钮 | 构造/代码走查；self-test clean 输出 0 时 |
 | CL-10 | P0 | 服务未就绪 | Services.clean=nil 时显示黄色提示条，扫描按钮禁用，不崩溃 | Bootstrap 空实现启动截图 |
 | CL-11 | P0 | 结果与通知 | run 成功显示已释放大小并发通知（真实导航见 NT；自动验收仅验证预览/取消） | 人工测试机执行一次小范围清理（不计门禁） |
-| CL-12 | P1 | 错误态 | mole 缺失/超时/权限失败显示中文原因 + 重试 + 复制日志 | 重命名内置 mole（临时）后启动验证 misconfig 提示，随后恢复 |
+| CL-12 | P1 | 错误态 | 扫描超时/权限失败显示中文原因 + 重试 + 复制日志 | 构造不可读目录或超时验证错误文案 |
 | CL-13 | P1 | 日志可复制 | 「复制日志」写入剪贴板，内容为 rawText/output | 点击后 pbpaste 比对 |
 | CL-14 | P2 | 超长列表 | 项目 >200 条时列表内滚动，不卡死 | 构造/观察真实扫描 |
 | CL-15 | P1 | 长扫描观察项 | 首次扫描 2–3 分钟内：日志区持续流式输出（可滚动/跟随底部）；「开始扫描」禁用且无法重复触发；取消可用；结束后恢复正常并展示预览 | 清缓存后首次扫描录屏/截图；连续点击扫描按钮验证不重入 |
@@ -240,12 +247,12 @@ pkill -f 'Otter.app/Contents/MacOS/Otter' 2>/dev/null || true
 |---|---|---|---|---|
 | NT-01 | P0 | 授权请求 | 首次启动/引导第 2 步弹出系统通知授权；拒绝后不再骚扰 | 清通知权限后启动截图 |
 | NT-02 | P0 | 清理完成通知 | 标题/正文与 SPEC 7.2 一致，点击打开清理分区 | 建议 OTTER_SELFTEST=notify 发测试通知；否则人工小范围清理（不计门禁） |
-| NT-03 | P0 | 清理失败通知 | 失败文案含原因，点击打开清理分区 | 人工构造失败（如临时改坏 mole 路径） |
+| NT-03 | P0 | 清理失败通知 | 失败文案含原因，点击打开清理分区 | 人工构造失败（如勾选不可写/不存在的项） |
 | NT-04 | P0 | 卸载通知 | 成功/部分失败/失败三套文案正确，点击打开卸载分区 | 人工测试机；或测试钩子 |
 | NT-05 | P1 | 未授权降级 | 拒绝通知时 App 不崩溃，结果仍内联显示，设置页提示 | 拒绝授权后执行一次操作 |
 | NT-06 | P2 | 频控 | 10s 内同类成功通知合并 | 连续触发两次（钩子） |
 
-### 2.9 插件 v1
+### 2.9 插件 v1（已删除，仅历史）
 
 | ID | P | 验收项 | 判定标准 | 验证方法 |
 |---|---|---|---|---|
@@ -346,7 +353,7 @@ pkill -f 'Otter.app/Contents/MacOS/Otter' 2>/dev/null || true
 补充判定：
 - footprint 以 /tmp/footprint 的 footprint 字段为准（非 rss）。
 - CPU 采样排除启动后前 30s；空闲指 HUD 与主窗口均关闭。
-- 包体目标：.app 目录 ≤16MB；成本构成=内嵌 mole 资源约 11MB（整树）+ 可执行文件约 4MB，属产品硬成本；DMG 压缩后约 6–7MB。按 .app 目录判定。
+- 包体目标：.app 目录 ≤16MB；当前为原生可执行文件 + 图标资源（无内嵌 mole），DMG 压缩后约 3–5MB。按 .app 目录判定。
 - 若 NF-01 实测 25–30MB：记 S3 缺陷并由 Lead 决定放宽（SPEC D9），不得静默改阈值。
 
 ---
@@ -355,7 +362,7 @@ pkill -f 'Otter.app/Contents/MacOS/Otter' 2>/dev/null || true
 
 | ID | P | 验收项 | 判定标准 | 验证方法 |
 |---|---|---|---|---|
-| SR-01 | P0 | 清理只读扫描 | 扫描全程无删除/写入；mole 参数含 --dry-run | 扫描前后受测缓存目录文件数与 mtime 对比；进程参数 ps -o args |
+| SR-01 | P0 | 清理只读扫描 | 扫描全程无删除/写入（preview 只读） | 扫描前后受测缓存目录文件数与 mtime 对比 |
 | SR-02 | P0 | 破坏性二次确认 | 清理/卸载执行前必有模态确认；取消后无执行 | 操作 + 日志 |
 | SR-03 | P0 | 删除走废纸篓 | 不调用 rm/unlink 删除；使用 FileManager.trashItem；可从废纸篓恢复 | 代码审查 + 人工测试 app 恢复 |
 | SR-04 | P0 | 白名单/守护路径 | 服务层拒绝删除系统目录、用户文档/桌面、应用自身 bundle、符号链接逃逸；UI 无法绕过 | 代码审查 + 构造 LeftoverItem 夹具（若提供 self-test=guard） |
@@ -384,7 +391,7 @@ pkill -f 'Otter.app/Contents/MacOS/Otter' 2>/dev/null || true
 1. 构建 0 error（NF-16）。
 2. 启动无崩溃、菜单栏出现（LC-01、MB-01）。
 3. 默认双指标格式与单色（MB-02、MB-06、MB-08）。
-4. HUD 400×520、区块齐全、按钮路由（HD-01、HD-02、HD-05）。
+4. HUD 400×500、区块齐全、按钮路由（HD-01、HD-02、HD-05）。
 5. 空闲 footprint/CPU（NF-01、NF-04）。
 6. 无网络、无 Dock（NF-10、NF-11）。
 7. 深浅色截图（NF-09）。
@@ -421,54 +428,54 @@ P1：x/y（≥90%）
 - 真实清理/优化/真实应用删除的自动执行（红线，仅人工）。
 - 签名/公证、Gatekeeper 分发、DMG 美化（本轮不做公证）。
 - 更新检查、多语言、插件 v2 JS 沙箱、菜单栏插件（v1 不做）。
-- mole 内部清理算法正确性（以 mole 为准，只验调用契约与解析）。
 - 性能压测（除 NF 指定项外不测极端负载）。
 
 ---
 
 ## 9. 已知阻塞/待实现（执行前确认）
 
-| 依赖 | 状态（2026-10-31 15:55 核对） | 影响的用例 | 处理 |
+| 依赖 | 状态（2026-12 测试基建批 2 核对） | 影响的用例 | 处理 |
 |---|---|---|---|
 | OTTER_SELFTEST=menubar | 已实现（tests/test_menubar.sh） | MB-06/07/08/12、BD-01~BD-15 | 直接跑 tests/test_menubar.sh；宽度/颜色仍需截图 |
-| OTTER_SELFTEST=plugins + OTTER_PLUGIN_DIR | 已实现（仅解码与 id/rows 非空校验） | PL 的非法 manifest 用例 | 完整 validate 需用真实插件目录/代码走查 |
-| OTTER_SELFTEST=parse / trash-empty / OUT | 已实现 | CL/UN 解析与守护路径 | 用 tests/test_selftest_*.sh |
+| OTTER_SELFTEST=plugins + OTTER_PLUGIN_DIR | 已随插件系统删除 | — | 不再适用 |
+| OTTER_SELFTEST=OUT | 已实现 | 全部自测 | 用 tests/run_all.sh |
+| OTTER_SELFTEST=parse / trash-empty | **已删除**（mole/SafeTrashService 移除） | — | 不再适用 |
 | OTTER_NO_ONBOARD / OTTER_LOGIN_OFF | 已实现 | OB、LC、ST | 首次启动/自启测试使用 |
 | OTTER_BOOT_LOG | **未实现** | NF-06 | 用外部计时（进程+窗口出现 ≤600ms）并标注风险 |
 | notify 测试钩子 | **未实现**；设置页有「发送测试」按钮 | NT-02~NT-04 | 人工点「发送测试」验证通道；结果文案见 §10 |
 | DiskServicing | 未抽协议，DiskView 内部实现 | DK-03~DK-08 | 按行为验收，不依赖协议 |
 | 卸载应用本体 | 已解决：kind=app 的 LeftoverItem 随 trash 处理 | UN-04/05/07 | 按 SPEC 5.3 新描述验收 |
-| Plugins manifest label 键 | n1/n8.json 缺 label；tester manifest_check 会 FAIL | PL-01/内置静态校验 | 需 dev-ui 补 label（D17） |
+| Plugins manifest | 插件系统与 `Resources/plugins/` 已删除 | PL-* | 不再适用 |
 
 ---
 
 ## 10. 实现核对后的验收调整（2026-10-31 15:55）
 
-> 本节优先级高于前文同名用例。原因：验收矩阵初稿基于骨架与 SPEC，团队随后落地了实现（自动断言钩子、插件管理、暂停采集、自定义排序等）。执行时以本节为准，并在报告中注明「按 §10 调整」。
+> 本节优先级高于前文同名用例。原因：验收矩阵初稿基于骨架与 SPEC，团队随后落地了实现（自动断言钩子、暂停采集、自定义排序等）；插件/主题/回收站已删除。执行时以本节与顶部「实现现状」为准，并在报告中注明「按 §10 调整」。
 
 ### 10.1 已可自动化的部分
 
 | 能力 | 命令/方式 | 断言点 |
 |---|---|---|
 | 菜单栏格式 | tests/test_menubar.sh（OTTER_SELFTEST=menubar） | 无前导零、zero=0%、full=100%、速率带单位、empty 回退 Otter、reordered 生效；字段：dual/zero/full/net/reordered/empty |
-| 内置插件静态校验 | tests/test_plugin_manifests.sh | Resources/plugins/*.json 与包内一致（当前 n1/n8 缺 label 键会 FAIL，见 D17） |
-| 指标/清理/卸载自测 | tests/test_selftest_*.sh | 一行 JSON、ok/字段合法；clean 仅 dry-run |
-| 错误路径 | tests/test_error_paths.sh | 非法输入/缺文件的中文错误与退出码 |
-| 守护路径 | OTTER_SELFTEST=trash-empty | 空数组 trash 返回 success/0，不触碰真实文件 |
+| 内置插件静态校验 | —（已删除） | 插件系统移除后不再适用 |
+| 指标/清理/卸载/磁盘自测 | tests/run_all.sh | 一行 JSON、ok/字段合法；clean 只调用 preview 且 readOnly=true |
+| 错误路径 | tests/test_error_paths.sh | 空应用目录/不存在路径/未知模式的中文错误与退出码 |
+| 守护路径 | tests/test_selftest_uninstall_fixture.sh | /tmp 假 app 的残留全部移入系统废纸篓，本体消失，不留测试垃圾 |
 
 ### 10.2 逐项调整
 
 | 用例 | 调整后判定/方法 |
 |---|---|
-| MB-02 默认预设 | 清空偏好后 menuBarPreset=dual；若先前被引导改写，需先 defaults delete com.ottermac.app |
-| MB-03 极简 | 图标使用 squareLength + 模板图；点击仍开 HUD |
+| MB-02 默认预设 | 历史项：当前设置页不暴露预设，菜单栏按指标勾选渲染（`menuBarPreset` 默认 custom）；预设类用例不再作为门禁 |
+| MB-03 极简 | 历史项：极简预设不再暴露；图标显示用设置页「显示獭图标」验证 |
 | MB-09 阈值色 | 60–84.9 为 **systemYellow**（非 orange）；≥85 red；全场景无绿色；用截图取色 |
 | MB-11 宽度预算/降级 | 全局预算 **120pt**；超限顺序：去趋势（single）→ 只留首个指标 → 只有图标。自定义 5 项只剩 1 项为当前预期（D11 记录为 P1 体验缺陷） |
 | MB-12 未就绪占位 | **不能用** menubar 自测的 zero 字段（它走 0% 而非 --，见 D19）；用冷启动立即截图或代码走查 MetricKind.display(isReady) |
 | MB-13 tooltip | 单行：CPU x% · 内存 x% · 磁盘 x% · 上传 x/s · 下载 x/s · 已开机 … · N 核；暂停时前缀「采集已暂停 · 」 |
 | MB-15 右键菜单 | 实际项：打开面板、主界面、设置、暂停采集/恢复采集、欢迎引导…、关于 Otter、退出 Otter；逐项可用 |
 | MB-18 刷新 | 当前采样 2s；HUD 打开不改变采样周期（D8 未达 1s，记 P1 FAIL 或豁免） |
-| HD-02 区块 | 头部 22pt + 内容区 ScrollView + 底部固定操作栏；内容可滚动，窗口固定 400×520；无裁切 |
+| HD-02 区块 | 头部 22pt + 内容区 ScrollView + 底部固定操作栏；内容可滚动，窗口固定 400×500；无裁切 |
 | HD-11 1s 刷新 | 当前 2s；1s 为未达标 P1（D8） |
 | OB-01 引导 | 窗口 620×480；标题「欢迎使用 Otter」；顶栏「Otter / 设置向导 / 第 N / 3 步」；文案按 SPEC 9.4 |
 | OB-05 完成生效 | 写 menuBarPreset/singleMetric；登录自启应默认开并注册（**当前 D12：默认关，P0 FAIL**） |
@@ -481,21 +488,21 @@ P1：x/y（≥90%）
 | PL-13 损坏回退 | 删除当前启用的用户插件目录后重启 → 回退第一个可用插件（通常 n1），HUD 正常 |
 | PL-15 8 行溢出 | 内容区为 ScrollView，行多可滚动；不要求「还有 N 行」提示 |
 | PL-16 文件大小 | 64KB 上限未强制；改为 P2 建议项 |
-| **PL-19（新增 P0）** | 安装 id=n1 的用户插件：**应被拒绝**；当前会覆盖内置且因 isBuiltin 判定无法删除（D13，P0 FAIL） |
+| PL-* 全部 | **已删除**：插件系统移除，不再验收 |
 | ST-07 通知 | 设置 → 通用：系统通知开关（Prefs.notificationsEnabled，默认开）+「发送测试」+ 授权状态/去设置 |
-| ST-09 插件管理 | 内置 n1/n8 + 用户插件列表；启用单选；删除用户插件走目录移除（不进废纸篓，见 SPEC 8.8） |
+| ST-09 插件管理 | **已删除**：设置页不再有插件管理 |
 | DK-03~DK-08 | DiskView 已内置只读扫描；按行为验收（列表/下钻/权限/空目录/取消/截断），不要求服务协议 |
 | UN-04/05 | 应用本体为 kind=app 的残留项并置顶；默认勾选；随 trash 一起移入废纸篓 |
 | NF-06 启动 | 无内部打点；用外部计时（进程启动→HUD/主窗口可枚举）≤600ms 暂记，内控 400ms 待补钩子；标记风险 |
-| NF-08 包体 | build.sh 已拷 Resources/plugins；包体随插件 manifest 增加可忽略 |
-| **COPY-01（新增 P1）** | 文案回归：设置/清理/卸载/通知/引导实际文案与 SPEC 第 9 章一致（关键破坏性确认、插件错误、通知正文必须一致；其余允许措辞差异但需登记） |
+| NF-08 包体 | 原生实现无内嵌 mole/插件资源；按 .app 目录 ≤16MB 判定 |
+| **COPY-01（新增 P1）** | 文案回归：设置/清理/卸载/通知/引导实际文案与 SPEC 第 9 章一致（关键破坏性确认、通知正文必须一致；插件/主题类文案已删除；其余允许措辞差异但需登记） |
 
 ### 10.3 当前已知偏差与发布影响
 
 | 编号 | 级别 | 影响 | 发布裁决 |
 |---|---|---|---|
 | D12 引导自启默认关 | P0 | 首启未开启自启，违反「默认开」 | 修复前不可发布 |
-| D13 用户插件覆盖内置且不可删 | P0 | 安全/可恢复性 | 修复前不可发布 |
+| D13 用户插件覆盖内置且不可删 | — | — | 插件系统已删除，问题消失 |
 | D14 失败通知缺失 | S3 | 要求「完成或失败发通知」 | 记 S3，建议本轮修 |
 | D15 覆盖安装非原子 | S3 | 覆盖失败丢旧版 | 记 S3，可延后 |
 | D16 文案差异 | S4 | 一致性 | COPY-01 回归后关闭 |
