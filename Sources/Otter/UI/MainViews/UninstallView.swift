@@ -1043,7 +1043,9 @@ struct UninstallView: View {
                     .foregroundStyle(.secondary)
                     .monospacedDigit()
                     .lineLimit(1)
-                    .fixedSize(horizontal: true, vertical: false)
+                    .truncationMode(.tail)
+                    .frame(minWidth: 0)
+                    .layoutPriority(0)
             }
             Spacer(minLength: DS.sm)
             if showDeselect {
@@ -1053,6 +1055,7 @@ struct UninstallView: View {
                 .buttonStyle(.bordered)
                 .controlSize(.small)
                 .fixedSize()
+                .layoutPriority(1)
             }
             Button(L("移入废纸篓…", "Move to Trash…")) {
                 model.prepareTrashConfirmation()
@@ -1062,6 +1065,7 @@ struct UninstallView: View {
             .tint(Color(nsColor: .systemRed))
             .disabled(model.selectedIds.isEmpty || model.isTrashing || model.isScanning)
             .fixedSize()
+            .layoutPriority(1)
         }
     }
 

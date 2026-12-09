@@ -515,7 +515,14 @@ struct DiskView: View {
 
     @ViewBuilder
     private var listArea: some View {
-        if !model.hasScanned && !model.isScanning && model.errorText == nil {
+        if model.stopped && !model.isScanning && model.entries.isEmpty {
+            EmptyStateView(icon: "stop.circle",
+                           title: L("扫描已停止", "Scan Stopped"),
+                           message: L("扫描在完成前被停止，未保留部分结果。可重新扫描当前目录。",
+                                      "The scan stopped before finishing and partial results were discarded. You can rescan this folder."),
+                           actionTitle: L("重新扫描", "Rescan")) { model.rescan() }
+                .frame(maxHeight: .infinity)
+        } else if !model.hasScanned && !model.isScanning && model.errorText == nil {
             // 首屏：还没扫描过 —— 明确引导，不能误导成「空目录」。
             EmptyStateView(icon: "internaldrive",
                            title: L("选择目录开始分析", "Choose a folder to begin"),
@@ -528,13 +535,6 @@ struct DiskView: View {
                            title: L("该目录没有可显示的项目", "Nothing to Show"),
                            message: L("该目录为空，或没有可统计大小的项目。可返回上一级或换一个目录。",
                                       "This folder is empty or has nothing measurable. Go up a level or pick another folder."),
-                           actionTitle: L("重新扫描", "Rescan")) { model.rescan() }
-                .frame(maxHeight: .infinity)
-        } else if model.stopped && model.entries.isEmpty {
-            EmptyStateView(icon: "stop.circle",
-                           title: L("已停止扫描", "Scan Stopped"),
-                           message: L("扫描在完成前被停止，未保留部分结果。可重新扫描当前目录。",
-                                      "The scan stopped before finishing and partial results were discarded. You can rescan this folder."),
                            actionTitle: L("重新扫描", "Rescan")) { model.rescan() }
                 .frame(maxHeight: .infinity)
         } else if model.entries.isEmpty && model.isScanning {
