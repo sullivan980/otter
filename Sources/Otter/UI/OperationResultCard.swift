@@ -1,17 +1,17 @@
 import SwiftUI
 
+/// 瞬态结果卡片（清理/退出进程后浮出，8 秒自动消失）。
 struct OperationResultCard: View {
     let result: OperationResult
-    @ObservedObject private var themeStore = ThemeStore.shared
 
-    private var theme: AppTheme { themeStore.theme }
     private var tint: Color {
         switch result.kind {
-        case .success: return theme.accent
+        case .success: return Color(nsColor: .systemGreen)
         case .warning: return Color(nsColor: .systemOrange)
         case .error: return Color(nsColor: .systemRed)
         }
     }
+
     private var symbol: String {
         switch result.kind {
         case .success: return "checkmark.circle.fill"
@@ -21,41 +21,36 @@ struct OperationResultCard: View {
     }
 
     var body: some View {
-        HStack(alignment: .top, spacing: 10) {
+        HStack(alignment: .top, spacing: DS.md) {
             Image(systemName: symbol)
-                .font(.system(size: 18, weight: .semibold))
+                .font(.system(size: 16, weight: .semibold))
                 .foregroundStyle(tint)
                 .padding(.top, 1)
-            VStack(alignment: .leading, spacing: 3) {
-                Text(result.title)
-                    .font(.system(size: 12, weight: .semibold))
+            VStack(alignment: .leading, spacing: 2) {
+                Text(result.title).font(.callout.weight(.semibold))
                 Text(result.message)
-                    .font(.system(size: 10.5))
+                    .font(.footnote)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            Spacer(minLength: 6)
+            Spacer(minLength: DS.sm)
             Button {
                 OperationResultCenter.shared.dismiss()
             } label: {
                 Image(systemName: "xmark")
                     .font(.system(size: 9, weight: .bold))
                     .foregroundStyle(.secondary)
-                    .padding(4)
+                    .padding(5)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .help(L("关闭", "Dismiss"))
         }
-        .padding(12)
+        .padding(DS.md)
         .frame(width: 320, alignment: .leading)
-        .background(
-            RoundedRectangle(cornerRadius: 13, style: .continuous)
-                .fill(.regularMaterial)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 13, style: .continuous)
-                .strokeBorder(tint.opacity(0.35), lineWidth: 1)
-        )
-        .shadow(color: .black.opacity(0.18), radius: 14, y: 6)
+        .background(.regularMaterial, in: DS.shape(DS.cardRadius))
+        .overlay(DS.shape(DS.cardRadius).strokeBorder(tint.opacity(0.28), lineWidth: DS.hairline))
+        .shadow(color: .black.opacity(0.12), radius: 10, y: 4)
         .onTapGesture { OperationResultCenter.shared.dismiss() }
     }
 }

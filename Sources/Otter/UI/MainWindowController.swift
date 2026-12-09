@@ -23,6 +23,9 @@ enum MainSection: String, CaseIterable, Identifiable {
 }
 
 // MARK: - 主窗口（按需创建，关闭即释放全部 ViewModel 与扫描缓存）
+//
+// 外观交给系统：全尺寸内容 + 透明标题栏，侧栏用系统 sidebar 材质，
+// 圆角/描边/深浅色全部由 macOS 自己处理（不再自绘窗口蒙版）。
 
 final class MainWindowController: NSWindowController, NSWindowDelegate {
     private let state: AppState
@@ -47,20 +50,14 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         super.init(window: win)
         win.delegate = self
 
-        let radius: CGFloat = 18
-        let effect = NSVisualEffectView()
-        effect.material = .underWindowBackground
-        effect.blendingMode = .behindWindow
-        effect.state = .active
-        effect.maskImage = Self.roundedMask(radius: radius)
-
+        // 透明窗口下系统只裁标题栏一侧的圆角；这里把内容整体裁到窗口圆角，
+        // 四角与系统窗口一致（半径 12pt），不额外铺任何背景材质。
+        let radius: CGFloat = 12
         let container = NSView()
         container.wantsLayer = true
         container.layer?.cornerRadius = radius
         container.layer?.masksToBounds = true
-        effect.autoresizingMask = [.width, .height]
-        effect.frame = container.bounds
-        container.addSubview(effect)
+        container.layer?.backgroundColor = NSColor.clear.cgColor
 
         let host = NSHostingView(rootView: MainRootView(state: state))
         host.autoresizingMask = [.width, .height]
@@ -70,18 +67,6 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
 
         win.contentView = container
         win.setFrameAutosaveName("OtterMainWindow")
-    }
-
-    private static func roundedMask(radius: CGFloat) -> NSImage {
-        let edge = radius * 2 + 1
-        let img = NSImage(size: NSSize(width: edge, height: edge), flipped: false) { rect in
-            NSColor.black.setFill()
-            NSBezierPath(roundedRect: rect, xRadius: radius, yRadius: radius).fill()
-            return true
-        }
-        img.capInsets = NSEdgeInsets(top: radius, left: radius, bottom: radius, right: radius)
-        img.resizingMode = .stretch
-        return img
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }

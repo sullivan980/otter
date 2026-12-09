@@ -18,6 +18,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         bootstrapServices()
 
+        // 验收辅助：OTTER_APPEARANCE=light|dark 固定外观，便于深/浅两套视觉自检。
+        if let forced = ProcessInfo.processInfo.environment["OTTER_APPEARANCE"] {
+            NSApp.appearance = NSAppearance(named: forced.lowercased() == "dark" ? .darkAqua : .aqua)
+        }
+
         state = AppState()
         state.sampler = RealMetricsSampler()
         state.start()

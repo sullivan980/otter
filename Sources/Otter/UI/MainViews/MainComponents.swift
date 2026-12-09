@@ -2,51 +2,9 @@ import SwiftUI
 import AppKit
 
 // MARK: - 主界面通用视觉组件
-// 统一卡片、标题、空态、错误态、日志控制台等，保证四分区风格一致。
-
-/// 侧边栏毛玻璃材质（macOS 原生 sidebar 效果）。
-struct SidebarMaterial: NSViewRepresentable {
-    func makeNSView(context: Context) -> NSVisualEffectView {
-        let v = NSVisualEffectView()
-        v.material = .sidebar
-        v.blendingMode = .behindWindow
-        v.state = .followsWindowActiveState
-        return v
-    }
-    func updateNSView(_ nsView: NSVisualEffectView, context: Context) {
-        nsView.material = .sidebar
-    }
-}
-
-/// 把窗口外观（标题栏/毛玻璃材质）切到主题对应的深浅色。
-struct WindowAppearance: NSViewRepresentable {
-    var isDark: Bool
-    func makeNSView(context: Context) -> NSView {
-        let v = NSView()
-        DispatchQueue.main.async { v.window?.appearance = NSAppearance(named: isDark ? .darkAqua : .aqua) }
-        return v
-    }
-    func updateNSView(_ v: NSView, context: Context) {
-        DispatchQueue.main.async { v.window?.appearance = NSAppearance(named: isDark ? .darkAqua : .aqua) }
-    }
-}
-
-/// 内容区背景：跟随主题渐变。
-struct ContentBackground: View {
-    var theme: AppTheme = ThemeStore.shared.theme
-    var body: some View {
-        theme.gradient
-            .overlay(
-                RadialGradient(colors: [theme.accent.opacity(theme.isDark ? 0.30 : 0.14), .clear],
-                               center: .topTrailing, startRadius: 20, endRadius: 720)
-            )
-            .overlay(
-                RadialGradient(colors: [Color(red: 0.45, green: 0.35, blue: 0.95).opacity(theme.isDark ? 0.18 : 0.06), .clear],
-                               center: .bottomLeading, startRadius: 30, endRadius: 620)
-            )
-            .ignoresSafeArea()
-    }
-}
+//
+// 全部基于 DesignSystem 的令牌：统一卡片、标题、空态、错误态、日志控制台。
+// 颜色只用语义色/材质，深浅色外观自动适配。
 
 /// 分区标题行：大标题 + 说明 + 右侧操作。
 struct SectionHeader<Trailing: View>: View {
@@ -61,17 +19,20 @@ struct SectionHeader<Trailing: View>: View {
     }
 
     var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 12) {
-            VStack(alignment: .leading, spacing: 4) {
-                Text(title).font(.system(size: 23, weight: .bold))
-                Text(subtitle).font(.system(size: 12)).foregroundStyle(.secondary)
+        HStack(alignment: .firstTextBaseline, spacing: DS.md) {
+            VStack(alignment: .leading, spacing: DS.xs) {
+                Text(title).font(.title.weight(.semibold))
+                Text(subtitle)
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
-            Spacer(minLength: 12)
+            Spacer(minLength: DS.md)
             trailing
         }
-        .padding(.horizontal, 24)
+        .padding(.horizontal, DS.pageInset)
         .padding(.top, 26)
-        .padding(.bottom, 14)
+        .padding(.bottom, DS.lg)
     }
 }
 
@@ -81,37 +42,20 @@ extension SectionHeader where Trailing == EmptyView {
     }
 }
 
-/// 卡片容器（浅色/深色自适应，1px 描边）。
+/// 卡片容器（语义色面 + 1px 描边，无重阴影）。
 struct PanelCard<Content: View>: View {
-    var padding: CGFloat = 14
+    var padding: CGFloat = DS.lg
     private let content: Content
 
-    init(padding: CGFloat = 14, @ViewBuilder content: () -> Content) {
+    init(padding: CGFloat = DS.lg, @ViewBuilder content: () -> Content) {
         self.padding = padding
         self.content = content()
     }
 
-    private var theme: AppTheme { ThemeStore.shared.theme }
-
     var body: some View {
         content
-            .padding(padding)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(
-                ZStack {
-                    if theme.usesMaterial {
-                        RoundedRectangle(cornerRadius: theme.radius, style: .continuous)
-                            .fill(.ultraThinMaterial)
-                    }
-                    RoundedRectangle(cornerRadius: theme.radius, style: .continuous)
-                        .fill(theme.panel.opacity(theme.usesMaterial ? 0.60 : 1.0))
-                }
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: theme.radius, style: .continuous)
-                    .strokeBorder(theme.panelStroke, lineWidth: theme.id == "D" ? 1.2 : 1)
-            )
-            .shadow(color: .black.opacity(theme.id == "D" ? 0 : 0.07), radius: 8, y: 3)
+            .cardSurface(padding: padding)
     }
 }
 
@@ -119,12 +63,16 @@ struct PanelCard<Content: View>: View {
 struct SubHeader: View {
     let text: String
     var trailing: String? = nil
+
     var body: some View {
         HStack(alignment: .firstTextBaseline) {
-            Text(text).font(.system(size: 12, weight: .semibold))
+            Text(text).font(.callout.weight(.semibold))
             Spacer()
             if let trailing = trailing {
-                Text(trailing).font(.system(size: 11)).foregroundStyle(.secondary).monospacedDigit()
+                Text(trailing)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .monospacedDigit()
             }
         }
     }
@@ -137,9 +85,9 @@ enum BannerKind {
     var color: Color {
         switch self {
         case .info: return .accentColor
-        case .success: return .green
-        case .warning: return .orange
-        case .error: return .red
+        case .success: return Color(nsColor: .systemGreen)
+        case .warning: return Color(nsColor: .systemOrange)
+        case .error: return Color(nsColor: .systemRed)
         }
     }
 
@@ -161,39 +109,33 @@ struct StatusBanner: View {
     var action: (() -> Void)? = nil
 
     var body: some View {
-        HStack(alignment: .top, spacing: 10) {
+        HStack(alignment: .top, spacing: DS.md) {
             Image(systemName: kind.icon)
-                .font(.system(size: 14, weight: .semibold))
+                .font(.system(size: 13, weight: .semibold))
                 .foregroundStyle(kind.color)
                 .padding(.top, 1)
-            VStack(alignment: .leading, spacing: 3) {
-                Text(title).font(.system(size: 12, weight: .semibold))
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title).font(.callout.weight(.medium))
                 if let message = message, !message.isEmpty {
                     Text(message)
-                        .font(.system(size: 11))
+                        .font(.footnote)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
-            Spacer(minLength: 8)
+            Spacer(minLength: DS.sm)
             if let actionTitle = actionTitle, let action = action {
                 Button(actionTitle, action: action).buttonStyle(.bordered).controlSize(.small)
             }
         }
-        .padding(.horizontal, 12)
+        .padding(.horizontal, DS.md)
         .padding(.vertical, 10)
-        .background(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .fill(kind.color.opacity(0.10))
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .strokeBorder(kind.color.opacity(0.22), lineWidth: 1)
-        )
+        .background(kind.color.opacity(0.09), in: DS.shape(DS.rowRadius))
+        .overlay(DS.shape(DS.rowRadius).strokeBorder(kind.color.opacity(0.22), lineWidth: DS.hairline))
     }
 }
 
-/// 空态。
+/// 空态：图标 + 一句话 + 主操作。
 struct EmptyStateView: View {
     let icon: String
     let title: String
@@ -202,25 +144,30 @@ struct EmptyStateView: View {
     var action: (() -> Void)? = nil
 
     var body: some View {
-        VStack(spacing: 10) {
-            Image(systemName: icon)
-                .font(.system(size: 34, weight: .light))
-                .foregroundStyle(.tertiary)
-            Text(title).font(.system(size: 14, weight: .semibold))
+        VStack(spacing: DS.md) {
+            ZStack {
+                Circle().fill(DS.fill).frame(width: 56, height: 56)
+                Image(systemName: icon)
+                    .font(.system(size: 24, weight: .regular))
+                    .foregroundStyle(.secondary)
+            }
+            .padding(.bottom, 2)
+            Text(title).font(.headline)
             Text(message)
-                .font(.system(size: 11.5))
+                .font(.footnote)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
-                .frame(maxWidth: 420)
+                .frame(maxWidth: 380)
+                .fixedSize(horizontal: false, vertical: true)
             if let actionTitle = actionTitle, let action = action {
                 Button(actionTitle, action: action)
                     .buttonStyle(.borderedProminent)
-                    .controlSize(.regular)
-                    .padding(.top, 2)
+                    .controlSize(.large)
+                    .padding(.top, DS.xs)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .padding(24)
+        .padding(DS.xl)
     }
 }
 
@@ -230,22 +177,27 @@ struct ServiceUnavailableView: View {
     let onRetry: () -> Void
 
     var body: some View {
-        VStack(spacing: 12) {
-            Image(systemName: "bolt.horizontal.circle")
-                .font(.system(size: 34, weight: .light))
-                .foregroundStyle(.tertiary)
-            Text("\(section)服务未就绪").font(.system(size: 14, weight: .semibold))
+        VStack(spacing: DS.md) {
+            ZStack {
+                Circle().fill(DS.fill).frame(width: 56, height: 56)
+                Image(systemName: "bolt.horizontal.circle")
+                    .font(.system(size: 24, weight: .regular))
+                    .foregroundStyle(.secondary)
+            }
+            .padding(.bottom, 2)
+            Text("\(section)服务未就绪").font(.headline)
             Text("数据层尚未注入服务。Otter 的指标、菜单栏与 HUD 不受影响；服务就绪后点「重新检测」即可。")
-                .font(.system(size: 11.5))
+                .font(.footnote)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
-                .frame(maxWidth: 420)
+                .frame(maxWidth: 380)
             Button("重新检测", action: onRetry)
                 .buttonStyle(.borderedProminent)
-                .controlSize(.regular)
+                .controlSize(.large)
+                .padding(.top, DS.xs)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .padding(24)
+        .padding(DS.xl)
     }
 }
 
@@ -256,15 +208,18 @@ struct ConsoleView: View {
     var title: String = "执行日志"
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: DS.sm) {
             HStack {
-                Text(title).font(.system(size: 11, weight: .medium)).foregroundStyle(.secondary)
+                Text(title).font(.caption.weight(.medium)).foregroundStyle(.secondary)
                 Spacer()
-                Text("\(lines.count) 行").font(.system(size: 10)).foregroundStyle(.tertiary).monospacedDigit()
+                Text("\(lines.count) 行")
+                    .font(.caption2)
+                    .foregroundStyle(.tertiary)
+                    .monospacedDigit()
             }
             ScrollViewReader { proxy in
                 ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 1.5) {
+                    LazyVStack(alignment: .leading, spacing: 2) {
                         ForEach(Array(lines.enumerated()), id: \.offset) { _, line in
                             Text(line)
                                 .font(.system(size: 10.5, design: .monospaced))
@@ -274,13 +229,11 @@ struct ConsoleView: View {
                         }
                         Color.clear.frame(height: 1).id("console-bottom")
                     }
-                    .padding(9)
+                    .padding(10)
                 }
                 .frame(height: height)
-                .background(
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .fill(Color.black.opacity(0.22))
-                )
+                .background(DS.fill, in: DS.shape(DS.rowRadius))
+                .overlay(DS.shape(DS.rowRadius).strokeBorder(DS.stroke, lineWidth: DS.hairline))
                 .onChange(of: lines.count) { _ in
                     proxy.scrollTo("console-bottom", anchor: .bottom)
                 }
@@ -289,16 +242,20 @@ struct ConsoleView: View {
     }
 }
 
-/// 小型统计标签。
+/// 小型统计指标（标签在上、数值在下）。
 struct StatChip: View {
     let title: String
     let value: String
-    var tint: Color = .secondary
+    var tint: Color = .primary
 
     var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 4) {
-            Text(title).font(.system(size: 10.5)).foregroundStyle(.secondary)
-            Text(value).font(.system(size: 12, weight: .semibold)).foregroundStyle(tint).monospacedDigit()
+        VStack(alignment: .leading, spacing: 1) {
+            Text(title).font(.caption).foregroundStyle(.secondary)
+            Text(value)
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(tint)
+                .monospacedDigit()
+                .lineLimit(1)
         }
     }
 }
@@ -311,69 +268,25 @@ struct SidebarMetricRow: View {
     let tint: Color
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 3) {
-            HStack {
-                Text(label).font(.system(size: 10)).foregroundStyle(.secondary)
+        VStack(alignment: .leading, spacing: DS.xs) {
+            HStack(spacing: DS.sm) {
+                Text(label).font(.caption2).foregroundStyle(.secondary)
                 Spacer()
-                Text(value).font(.system(size: 10, weight: .medium)).monospacedDigit()
+                Text(value)
+                    .font(.caption2)
+                    .fontWeight(.medium)
+                    .monospacedDigit()
+                    .foregroundStyle(.primary)
             }
             GeometryReader { geo in
                 ZStack(alignment: .leading) {
-                    Capsule().fill(Color.primary.opacity(0.10))
+                    Capsule().fill(DS.track)
                     Capsule().fill(tint)
                         .frame(width: max(2, geo.size.width * min(max(fraction, 0), 1)))
                 }
             }
             .frame(height: 3)
         }
-    }
-}
-
-/// 搜索框（带放大镜，原生观感）。
-struct SearchField: View {
-    let placeholder: String
-    @Binding var text: String
-
-    var body: some View {
-        HStack(spacing: 6) {
-            Image(systemName: "magnifyingglass")
-                .font(.system(size: 11, weight: .medium))
-                .foregroundStyle(.secondary)
-            TextField(placeholder, text: $text)
-                .textFieldStyle(.plain)
-                .font(.system(size: 12))
-            if !text.isEmpty {
-                Button {
-                    text = ""
-                } label: {
-                    Image(systemName: "xmark.circle.fill")
-                        .font(.system(size: 11))
-                        .foregroundStyle(.tertiary)
-                }
-                .buttonStyle(.plain)
-            }
-        }
-        .padding(.horizontal, 9)
-        .padding(.vertical, 6)
-        .background(
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .fill(Color.primary.opacity(0.06))
-        )
-    }
-}
-
-/// 分类色标（卸载残留等）。
-struct KindTag: View {
-    let text: String
-    let color: Color
-
-    var body: some View {
-        Text(text)
-            .font(.system(size: 9.5, weight: .medium))
-            .padding(.horizontal, 5)
-            .padding(.vertical, 1.5)
-            .background(Capsule().fill(color.opacity(0.16)))
-            .foregroundStyle(color)
     }
 }
 
@@ -386,15 +299,14 @@ struct BottomBar<Content: View>: View {
     }
 
     var body: some View {
-        HStack(spacing: 12) {
+        HStack(spacing: DS.md) {
             content
         }
-        .padding(.horizontal, 24)
-        .padding(.vertical, 12)
-        .background(
-            Rectangle()
-                .fill(ThemeStore.shared.theme.panel.opacity(0.94))
-                .overlay(Rectangle().fill(ThemeStore.shared.theme.panelStroke).frame(height: 1), alignment: .top)
-        )
+        .padding(.horizontal, DS.pageInset)
+        .padding(.vertical, DS.md)
+        .background(.bar)
+        .overlay(alignment: .top) {
+            Rectangle().fill(DS.divider).frame(height: DS.hairline)
+        }
     }
 }
