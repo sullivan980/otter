@@ -80,7 +80,7 @@ final class CleanViewModel: ObservableObject {
         if serviceReady {
             scan()
         } else {
-            errorText = "服务仍未就绪。"
+            errorText = L("服务仍未就绪。", "Service is still not ready.")
         }
     }
 
@@ -88,17 +88,19 @@ final class CleanViewModel: ObservableObject {
 
     func scan() {
         guard let service = Services.shared.clean else {
-            errorText = "清理服务未就绪。"
+            errorText = L("清理服务未就绪。", "Clean service is not ready.")
             return
         }
         phase = .scanning
+        didCancelRequested = false
         lines = []
         plan = nil
         selected = []
         expanded = []
         result = nil
         errorText = nil
-        statusLine = "正在扫描，只读预览，不会删除任何文件…"
+        statusLine = L("正在扫描，只读预览，不会删除任何文件…",
+                      "Scanning (read-only preview); nothing will be deleted…")
         showConsole = true
 
         service.preview(onLine: { [weak self] line in
@@ -110,6 +112,13 @@ final class CleanViewModel: ObservableObject {
         }, completion: { [weak self] result in
             DispatchQueue.main.async {
                 guard let self = self else { return }
+                if self.didCancelRequested {
+                    // 用户主动停止扫描：丢弃不完整结果，回到未扫描态，不算失败。
+                    self.didCancelRequested = false
+                    self.phase = .idle
+                    self.statusLine = L("已停止扫描", "Scan stopped")
+                    return
+                }
                 switch result {
                 case .success(let plan):
                     self.plan = plan
@@ -120,17 +129,18 @@ final class CleanViewModel: ObservableObject {
                     self.expanded = Set(withItems.map { $0.id })
                     self.phase = .previewed
                     if plan.categories.isEmpty {
-                        self.statusLine = "没有可清理的项目"
+                        self.statusLine = L("没有可清理的项目", "Nothing to clean")
                     } else {
                         let bytes = plan.potentialBytes ?? plan.totalBytes
                         let items = plan.summaryItems ?? plan.categories.reduce(0) { $0 + $1.items.count }
-                        self.statusLine = "共 \(plan.categories.count) 类 · \(items) 项 · 预计可释放 \(Fmt.bytes(Double(bytes)))"
+                        self.statusLine = L("共 \(plan.categories.count) 类 · \(items) 项 · 预计可释放 \(Fmt.bytes(Double(bytes)))",
+                                            "\(plan.categories.count) groups · \(items) items · ~\(Fmt.bytes(Double(bytes))) reclaimable")
                     }
                 case .failure(let error):
                     self.phase = .failed
-                    self.errorText = "扫描失败：\(error.localizedDescription)"
+                    self.errorText = L("扫描失败：\(error.localizedDescription)", "Scan failed: \(error.localizedDescription)")
                     if Prefs.shared.notificationsEnabled {
-                        Notifications.shared.postCleanFailed("扫描失败：\(error.localizedDescription)")
+                        Notifications.shared.postCleanFailed(L("扫描失败：\(error.localizedDescription)", "Scan failed: \(error.localizedDescription)"))
                     }
                 }
             }
@@ -226,7 +236,7 @@ final class CleanViewModel: ObservableObject {
         errorText = nil
         lines = []
         showConsole = true
-        statusLine = "正在清理…（\(plan.categories.count) 类）"
+        statusLine = L("正在清理…（\(plan.categories.count) 类）", "Cleaning… (\(plan.categories.count) groups)")
 
         service.run(selected: selected, onProgress: { [weak self] progress in
             DispatchQueue.main.async {
@@ -279,17 +289,17 @@ final class CleanViewModel: ObservableObject {
                                            "deleted \(Fmt.bytes(Double(cleanResult.freedBytes))) of system caches (permanent)"))
                         }
                         if parts.isEmpty { parts.append(L("没有需要处理的项目", "nothing to clean")) }
-                        OperationResultCenter.shared.post(kind: .success, title: "清理完成",
+                        OperationResultCenter.shared.post(kind: .success, title: L("清理完成", "Clean Complete"),
                                                           message: parts.joined(separator: L("；", "; "))
-                                                            + L("，共 \(self.selectedCount()) 项", " (\(self.selectedCount()) items)"))
+                                                            + L("，共 \(self.selectedCount()) 项", " (\(self.selectedCount()) item\(self.selectedCount() == 1 ? "" : "s"))"))
                     } else {
-                        OperationResultCenter.shared.post(kind: .warning, title: "清理结束",
+                        OperationResultCenter.shared.post(kind: .warning, title: L("清理结束", "Clean Finished"),
                                                           message: L("部分项目未能处理，可在执行日志中查看原因",
                                                                      "Some items could not be processed; see the log for details"))
                     }
                     if cleanResult.success, Prefs.shared.notificationsEnabled {
                         if cleanResult.trashedBytes > 0 {
-                            Notifications.shared.post(title: "清理完成",
+                            Notifications.shared.post(title: L("清理完成", "Clean Complete"),
                                                       body: L("已移入系统废纸篓 \(Fmt.bytes(Double(cleanResult.trashedBytes)))，可在废纸篓还原",
                                                               "Moved \(Fmt.bytes(Double(cleanResult.trashedBytes))) to Trash; restorable"))
                         } else {
@@ -301,16 +311,16 @@ final class CleanViewModel: ObservableObject {
                         // 用户主动停止，不算失败、不发失败通知。
                         self.didCancelRequested = false
                         self.phase = .previewed
-                        self.statusLine = "已停止清理"
+                        self.statusLine = L("已停止清理", "Cleaning stopped")
                         return
                     }
                     self.phase = .failed
-                    self.errorText = "清理失败：\(error.localizedDescription)"
+                    self.errorText = L("清理失败：\(error.localizedDescription)", "Clean failed: \(error.localizedDescription)")
                     // 应用内失败卡片不受系统通知开关影响；只有系统通知受 Prefs 控制。
-                    OperationResultCenter.shared.post(kind: .error, title: "清理失败",
+                    OperationResultCenter.shared.post(kind: .error, title: L("清理失败", "Clean Failed"),
                                                       message: error.localizedDescription)
                     if Prefs.shared.notificationsEnabled {
-                        Notifications.shared.postCleanFailed("清理失败：\(error.localizedDescription)")
+                        Notifications.shared.postCleanFailed(L("清理失败：\(error.localizedDescription)", "Clean failed: \(error.localizedDescription)"))
                     }
                 }
             }
@@ -320,7 +330,7 @@ final class CleanViewModel: ObservableObject {
     func cancel() {
         didCancelRequested = true
         Services.shared.clean?.cancel()
-        statusLine = "正在停止…"
+        statusLine = L("正在停止…", "Stopping…")
     }
 
     // MARK: 私有
@@ -360,12 +370,12 @@ struct CleanView: View {
             }
 
             if !model.serviceReady {
-                ServiceUnavailableView(section: "清理") { model.retryService() }
+                ServiceUnavailableView(section: L("清理", "Clean")) { model.retryService() }
             } else {
                 ScrollView {
                     VStack(alignment: .leading, spacing: DS.md) {
                         if let error = model.errorText {
-                            StatusBanner(kind: .error, title: error, actionTitle: "重试") { model.scan() }
+                            StatusBanner(kind: .error, title: error, actionTitle: L("重试", "Retry")) { model.scan() }
                         }
                         contentForPhase
                     }
@@ -391,7 +401,7 @@ struct CleanView: View {
             idleContent
         case .scanning:
             progressCard(title: L("正在扫描…", "Scanning…"), consoleHeight: 220,
-                         consoleTitle: L("扫描输出", "Scan Output")) {
+                         consoleTitle: L("扫描输出", "Scan Output"), showStop: true) {
                 model.cancel()
             }
         case .previewed:
@@ -509,7 +519,7 @@ struct CleanView: View {
 
     private func categoryList(_ plan: CleanPlan) -> some View {
         VStack(alignment: .leading, spacing: DS.sm) {
-            SubHeader(text: L("清理分类", "Categories"), trailing: L("共 ", "Total ") + "\(plan.categories.count)" + L(" 类", ""))
+            SubHeader(text: L("清理分类", "Categories"), trailing: L("共 \(plan.categories.count) 类", "Total \(plan.categories.count)"))
             VStack(spacing: 0) {
                 ForEach(Array(plan.categories.enumerated()), id: \.element.id) { index, category in
                     if index > 0 {
@@ -548,7 +558,7 @@ struct CleanView: View {
                 .disabled(category.items.isEmpty)
 
                 Text(category.title).font(.callout.weight(.medium))
-                Text("\(category.items.count) " + L("项", "items"))
+                Text(LC(category.items.count, "项", "item", "items"))
                     .font(.caption)
                     .foregroundStyle(.tertiary)
                 Spacer(minLength: DS.sm)
@@ -610,7 +620,7 @@ struct CleanView: View {
                 HStack(spacing: DS.xs) {
                     Image(systemName: model.showConsole ? "chevron.down" : "chevron.right")
                         .font(.system(size: 9, weight: .semibold))
-                    Text(L("扫描日志", "Scan Log") + "（\(model.lines.count)）")
+                    Text(L("扫描日志（\(model.lines.count)）", "Scan Log (\(model.lines.count))"))
                         .font(.caption)
                 }
                 .foregroundStyle(.secondary)
@@ -674,7 +684,7 @@ struct CleanView: View {
     private var bottomBar: some View {
         if model.phase == .previewed, let plan = model.plan, !plan.categories.isEmpty {
             BottomBar {
-                Text(L("已选 ", "Selected ") + "\(model.selectedCount()) " + L("项", "items")
+                Text(L("已选 \(model.selectedCount()) 项", "Selected " + LC(model.selectedCount(), "项", "item", "items"))
                      + " · " + L("预计释放 ", "Reclaim ") + Fmt.bytes(Double(model.selectedBytes())))
                     .font(.callout)
                     .foregroundStyle(.secondary)

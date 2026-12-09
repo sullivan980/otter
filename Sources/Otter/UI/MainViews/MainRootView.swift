@@ -89,7 +89,7 @@ struct MainSidebar: View {
                 .frame(width: 26, height: 26)
             VStack(alignment: .leading, spacing: 0) {
                 Text("Otter").font(.system(size: 14, weight: .semibold))
-                Text(L("系统守护者", "System Guardian"))
+                Text(L("监控与清理", "Monitor & Cleaner"))
                     .font(.caption2)
                     .foregroundStyle(.secondary)
             }

@@ -230,8 +230,8 @@ struct HUDView: View {
                         .frame(height: 18)
                         .contentShape(Rectangle())
                         .contextMenu {
-                            Button("退出「\(p.name)」") { confirmKill(p, force: false) }
-                            Button("强制退出「\(p.name)」", role: .destructive) { confirmKill(p, force: true) }
+                            Button(L("退出「\(p.name)」", "Quit \(p.name)")) { confirmKill(p, force: false) }
+                            Button(L("强制退出「\(p.name)」", "Force Quit \(p.name)"), role: .destructive) { confirmKill(p, force: true) }
                         }
                     }
                 }
@@ -243,8 +243,9 @@ struct HUDView: View {
 
     private var actions: some View {
         HStack(spacing: DS.sm) {
-            actionButton(L("清理垃圾", "Clean"), icon: "sparkles", primary: true) { onAction?("clean") }
-            actionButton(L("磁盘分析", "Disk"), icon: "internaldrive", primary: false) { onAction?("disk") }
+            actionButton(L("清理", "Clean"), icon: "sparkles", primary: true) { onAction?("clean") }
+            actionButton(L("卸载", "Uninstall"), icon: "trash", primary: false) { onAction?("uninstall") }
+            actionButton(L("磁盘", "Disk"), icon: "internaldrive", primary: false) { onAction?("disk") }
             actionButton(L("设置", "Settings"), icon: "gearshape", primary: false) { onAction?("settings") }
         }
     }
@@ -253,7 +254,9 @@ struct HUDView: View {
     private func actionButton(_ title: String, icon: String, primary: Bool, action: @escaping () -> Void) -> some View {
         let button = Button(action: action) {
             Label(title, systemImage: icon)
-                .font(.system(size: 12, weight: .medium))
+                .font(.system(size: 11, weight: .medium))
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
                 .frame(maxWidth: .infinity)
         }
         .controlSize(.large)

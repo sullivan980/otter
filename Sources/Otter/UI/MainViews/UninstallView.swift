@@ -37,6 +37,8 @@ final class UninstallViewModel: ObservableObject {
     @Published private(set) var sizes: [String: Int64] = [:]
     @Published private(set) var isComputingSizes = false
     @Published private(set) var sizeStatus: String = ""
+    /// 用户主动停止体积计算后，把「已停止计算体积」状态保留到下一次计算。
+    @Published private(set) var sizeStopped = false
 
     // MARK: 选中应用 / 残留
 
@@ -106,7 +108,7 @@ final class UninstallViewModel: ObservableObject {
         if serviceReady {
             scanApps()
         } else {
-            appError = "服务仍未就绪。"
+            appError = L("服务仍未就绪。", "Service is still not ready.")
         }
     }
 
@@ -114,7 +116,7 @@ final class UninstallViewModel: ObservableObject {
 
     func scanApps(forceSizes: Bool = false) {
         guard let service = Services.shared.uninstall else {
-            appError = "卸载服务未就绪。"
+            appError = L("卸载服务未就绪。", "Uninstall service is not ready.")
             return
         }
         guard !isLoadingApps, !isTrashing else { return }
@@ -141,7 +143,8 @@ final class UninstallViewModel: ObservableObject {
                         self.select(first)
                     }
                 case .failure(let error):
-                    self.appError = "加载应用列表失败：\(error.localizedDescription)"
+                    self.appError = L("加载应用列表失败：\(error.localizedDescription)",
+                                      "Failed to load apps: \(error.localizedDescription)")
                 }
             }
         }
@@ -157,14 +160,15 @@ final class UninstallViewModel: ObservableObject {
         sizeLock.lock()
         sizeGeneration += 1
         sizeLock.unlock()
-        if isComputingSizes {
-            isComputingSizes = false
-            sizeStatus = L("已停止计算体积", "Size calculation stopped")
-        }
+        guard isComputingSizes else { return }
+        isComputingSizes = false
+        sizeStopped = true
+        sizeStatus = L("已停止计算体积", "Size calculation stopped")
     }
 
     private func computeSizes(force: Bool) {
         guard !apps.isEmpty else { return }
+        sizeStopped = false
         if force {
             sizes = [:]
         }
@@ -185,10 +189,14 @@ final class UninstallViewModel: ObservableObject {
         DispatchQueue.global(qos: .utility).async { [weak self] in
             for (index, app) in pending.enumerated() {
                 guard let self = self, self.sizeIsCurrent(generation) else { return }
-                let bytes = UninstallService.allocatedSize(at: app.path,
-                                                           isCancelled: { [weak self] in
-                                                               self?.sizeIsCurrent(generation) != true
-                                                           })
+                // 每个应用单独一个 autorelease pool：递归枚举整个 .app 会产生大量 Foundation
+                // 临时对象，后台队列没有池时会攒到线程空闲，造成扫描后 footprint 高位滞留。
+                let bytes = autoreleasepool {
+                    UninstallService.allocatedSize(at: app.path,
+                                                   isCancelled: { [weak self] in
+                                                       self?.sizeIsCurrent(generation) != true
+                                                   })
+                }
                 DispatchQueue.main.async { [weak self] in
                     guard let self = self, self.sizeIsCurrent(generation) else { return }
                     self.sizes[app.id] = bytes
@@ -267,7 +275,7 @@ final class UninstallViewModel: ObservableObject {
         showTrashFailures = false
         runningAppWarning = nil
         guard let service = Services.shared.uninstall else {
-            errorText = "卸载服务未就绪。"
+            errorText = L("卸载服务未就绪。", "Uninstall service is not ready.")
             return
         }
         isScanning = true
@@ -285,10 +293,12 @@ final class UninstallViewModel: ObservableObject {
                                             "No leftovers found; only scanned items are handled.")
                     }
                 case .failure(let error):
-                    self.errorText = "扫描残留失败：\(error.localizedDescription)"
+                    self.errorText = L("扫描残留失败：\(error.localizedDescription)",
+                                       "Leftover scan failed: \(error.localizedDescription)")
                     if Prefs.shared.notificationsEnabled {
                         Notifications.shared.postUninstallFailed(app: app.name,
-                                                                 reason: "扫描残留失败：\(error.localizedDescription)")
+                                                                 reason: L("扫描残留失败：\(error.localizedDescription)",
+                                                                           "Leftover scan failed: \(error.localizedDescription)"))
                     }
                 }
             }
@@ -395,7 +405,7 @@ final class UninstallViewModel: ObservableObject {
                         self.clearSelection()
                         if failures.isEmpty {
                             self.noticeText = L("已将「\(app.name)」及 \(moved) 项残留移入废纸篓，可从废纸篓还原。",
-                                                "Moved \(app.name) and \(moved) leftover items to Trash. Restorable.")
+                                                "Moved \(app.name) and \(moved) leftover item\(moved == 1 ? "" : "s") to Trash. Restorable.")
                         } else {
                             // 有失败时只留 warning 横幅，避免绿色成功横幅与橙色失败横幅同时出现。
                             self.trashReport = report
@@ -404,17 +414,19 @@ final class UninstallViewModel: ObservableObject {
                                                      trashedBytes: bytes, items: moved,
                                                      note: app.name)
                         if failures.isEmpty {
-                            OperationResultCenter.shared.post(kind: .success, title: "卸载完成",
-                                                              message: "\(app.name)：已将 \(moved) 项移入废纸篓，可从废纸篓还原")
+                            OperationResultCenter.shared.post(kind: .success, title: L("卸载完成", "Uninstall Complete"),
+                                                              message: "\(app.name): " + L("已将 \(moved) 项移入废纸篓，可从废纸篓还原",
+                                                                                           "moved \(moved) item\(moved == 1 ? "" : "s") to Trash; restorable"))
                             if Prefs.shared.notificationsEnabled {
                                 Notifications.shared.postUninstallFinished(app: app.name, bytes: bytes)
                             }
                         } else {
-                            OperationResultCenter.shared.post(kind: .warning, title: "卸载完成（部分失败）",
-                                                              message: "\(app.name)：已移入 \(moved) 项，\(failures.count) 项失败")
+                            OperationResultCenter.shared.post(kind: .warning, title: L("卸载完成（部分失败）", "Uninstall Finished (Partial)"),
+                                                              message: "\(app.name): " + L("已移入 \(moved) 项，\(failures.count) 项失败",
+                                                                                           "moved \(moved), \(failures.count) failed"))
                             if Prefs.shared.notificationsEnabled {
                                 Notifications.shared.postUninstallFailed(app: app.name,
-                                                                         reason: "\(failures.count) 项未能移入废纸篓")
+                                                                         reason: L("\(failures.count) 项未能移入废纸篓", "\(failures.count) item\(failures.count == 1 ? "" : "s") could not be moved to Trash"))
                             }
                         }
                     } else {
@@ -426,12 +438,13 @@ final class UninstallViewModel: ObservableObject {
                         if !failures.isEmpty { self.trashReport = report }
                     }
                 case .failure(let error):
-                    self.errorText = "卸载失败：\(error.localizedDescription)"
-                    OperationResultCenter.shared.post(kind: .error, title: "卸载失败",
+                    self.errorText = L("卸载失败：\(error.localizedDescription)", "Uninstall failed: \(error.localizedDescription)")
+                    OperationResultCenter.shared.post(kind: .error, title: L("卸载失败", "Uninstall Failed"),
                                                       message: error.localizedDescription)
                     if Prefs.shared.notificationsEnabled {
                         Notifications.shared.postUninstallFailed(app: app.name,
-                                                                 reason: "卸载失败：\(error.localizedDescription)")
+                                                                 reason: L("卸载失败：\(error.localizedDescription)",
+                                                                           "Uninstall failed: \(error.localizedDescription)"))
                     }
                 }
             }
@@ -458,15 +471,15 @@ final class UninstallViewModel: ObservableObject {
         var text: String
         if hasAppBundle {
             if leftoverCount > 0 {
-                text = L("将把「\(app.name)」本体及 \(leftoverCount) 项关联文件（共 \(total)）移入系统废纸篓，可在废纸篓还原。",
-                         "Move \(app.name) and \(leftoverCount) related items (\(total)) to Trash. Restorable from Trash.")
+                text = L("将把「\(app.name)」本体及 \(LC(leftoverCount, "项关联文件", "related item", "related items"))（共 \(total)）移入系统废纸篓，可在废纸篓还原。",
+                         "Move \(app.name) and \(LC(leftoverCount, "项关联文件", "related item", "related items")) (\(total)) to Trash. Restorable from Trash.")
             } else {
                 text = L("将把「\(app.name)」本体（共 \(total)）移入系统废纸篓，可在废纸篓还原。",
                          "Move \(app.name) (\(total)) to Trash. Restorable from Trash.")
             }
         } else {
-            text = L("将把 \(leftoverCount) 项关联文件（共 \(total)）移入系统废纸篓，可在废纸篓还原。",
-                     "Move \(leftoverCount) related items (\(total)) to Trash. Restorable from Trash.")
+            text = L("将把 \(LC(leftoverCount, "项关联文件", "related item", "related items"))（共 \(total)）移入系统废纸篓，可在废纸篓还原。",
+                     "Move \(LC(leftoverCount, "项关联文件", "related item", "related items")) (\(total)) to Trash. Restorable from Trash.")
         }
         if let warning = runningAppWarning {
             text += "\n\n" + warning
@@ -656,7 +669,7 @@ struct UninstallView: View {
             .padding(.horizontal, DS.md)
 
             HStack(spacing: DS.sm) {
-                Text("\(model.filteredApps.count) " + L("个应用", "apps"))
+                Text(LC(model.filteredApps.count, "个应用", "app", "apps"))
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .monospacedDigit()
@@ -693,12 +706,21 @@ struct UninstallView: View {
             }
             .padding(.horizontal, DS.md)
 
-            if model.isComputingSizes {
-                Text(model.sizeStatus)
-                    .font(.caption2)
-                    .foregroundStyle(.tertiary)
-                    .lineLimit(1)
-                    .padding(.horizontal, DS.md)
+            if model.isComputingSizes || model.sizeStopped {
+                HStack(spacing: DS.sm) {
+                    Text(model.sizeStatus)
+                        .font(.caption2)
+                        .foregroundStyle(.tertiary)
+                        .lineLimit(1)
+                    if model.sizeStopped {
+                        Button(L("重算", "Recompute")) { model.refreshSizes() }
+                            .buttonStyle(.plain)
+                            .font(.caption2)
+                            .foregroundStyle(Color.accentColor)
+                    }
+                    Spacer(minLength: 0)
+                }
+                .padding(.horizontal, DS.md)
             }
 
             ScrollView {
@@ -900,7 +922,7 @@ struct UninstallView: View {
     private func leftoversSection(_ scan: UninstallScan) -> some View {
         VStack(alignment: .leading, spacing: DS.sm) {
             SubHeader(text: L("关联文件", "Related Files"),
-                      trailing: "\(scan.leftovers.count) " + L("项", "items")
+                      trailing: LC(scan.leftovers.count, "项", "item", "items")
                         + " · " + Fmt.bytes(Double(scan.totalBytes)))
             VStack(spacing: 0) {
                 ForEach(Array(model.groupedLeftovers().enumerated()), id: \.element.kind) { index, group in
@@ -945,7 +967,7 @@ struct UninstallView: View {
 
                 UninstallKindTag(text: UninstallViewModel.kindName(kind),
                                  tint: UninstallViewModel.kindTint(kind))
-                Text("\(items.count) " + L("项", "items"))
+                Text(LC(items.count, "项", "item", "items"))
                     .font(.caption)
                     .foregroundStyle(.tertiary)
                 Spacer(minLength: DS.sm)
@@ -1003,26 +1025,52 @@ struct UninstallView: View {
 
     private var bottomBar: some View {
         BottomBar {
-            Text(L("已选 ", "Selected ") + "\(model.selectedIds.count) " + L("项", "items")
-                 + " · " + Fmt.bytes(Double(model.selectedBytes())))
-                .font(.callout)
-                .foregroundStyle(.secondary)
-                .monospacedDigit()
-                .lineLimit(1)
-            Spacer()
-            Button(model.allSelected ? L("取消全选", "Deselect All") : L("全选", "Select All")) {
-                model.toggleAll()
+            // 780×520 最小窗时详情列只剩约 270pt：按可用宽度从「全量 → 去全选 → 只留按钮」降级，
+            // 保证「移入废纸篓…」永远不会被右缘裁掉。
+            ViewThatFits(in: .horizontal) {
+                bottomBarVariant(showDeselect: true, showSummary: true)
+                bottomBarVariant(showDeselect: false, showSummary: true)
+                bottomBarVariant(showDeselect: false, showSummary: false)
             }
-            .buttonStyle(.bordered)
-            .controlSize(.small)
+        }
+    }
+
+    private func bottomBarVariant(showDeselect: Bool, showSummary: Bool) -> some View {
+        HStack(spacing: DS.md) {
+            if showSummary {
+                Text(selectedSummaryText(withPrefix: showDeselect))
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .monospacedDigit()
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
+            }
+            Spacer(minLength: DS.sm)
+            if showDeselect {
+                Button(model.allSelected ? L("取消全选", "Deselect All") : L("全选", "Select All")) {
+                    model.toggleAll()
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .fixedSize()
+            }
             Button(L("移入废纸篓…", "Move to Trash…")) {
                 model.prepareTrashConfirmation()
                 ui.confirmTrash = true
             }
-                .buttonStyle(.borderedProminent)
-                .tint(Color(nsColor: .systemRed))
-                .disabled(model.selectedIds.isEmpty || model.isTrashing || model.isScanning)
+            .buttonStyle(.borderedProminent)
+            .tint(Color(nsColor: .systemRed))
+            .disabled(model.selectedIds.isEmpty || model.isTrashing || model.isScanning)
+            .fixedSize()
         }
+    }
+
+    /// 已选数量摘要：英文单复数正确（1 item / 2 items），避免 "1 items"。
+    private func selectedSummaryText(withPrefix: Bool) -> String {
+        let n = model.selectedIds.count
+        let items = L("\(n) 项", n == 1 ? "\(n) item" : "\(n) items")
+        let prefix = withPrefix ? L("已选 ", "Selected ") : ""
+        return prefix + items + " · " + Fmt.bytes(Double(model.selectedBytes()))
     }
 }
 

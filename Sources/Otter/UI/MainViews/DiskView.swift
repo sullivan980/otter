@@ -16,9 +16,15 @@ struct DiskEntry: Identifiable, Hashable {
 
 final class DiskViewModel: ObservableObject {
     enum ViewMode: String, CaseIterable, Identifiable {
-        case items = "项目"
-        case largeFiles = "大文件"
+        case items
+        case largeFiles
         var id: String { rawValue }
+        var title: String {
+            switch self {
+            case .items: return L("项目", "Items")
+            case .largeFiles: return L("大文件", "Large Files")
+            }
+        }
     }
 
     @Published private(set) var scannedPath: String = ""
@@ -33,6 +39,8 @@ final class DiskViewModel: ObservableObject {
     @Published private(set) var totalFiles = 0
     @Published private(set) var truncated = false
     @Published private(set) var errorText: String?
+    /// 用户点了「停止」：与「扫描后为空」区分开，给一次性停止态提示。
+    @Published private(set) var stopped = false
     @Published var viewMode: ViewMode = .items
     @Published var largeFileThreshold: Int64 = 20 * 1024 * 1024
 
@@ -66,8 +74,9 @@ final class DiskViewModel: ObservableObject {
         panel.canChooseFiles = false
         panel.allowsMultipleSelection = false
         panel.canCreateDirectories = false
-        panel.prompt = "扫描"
-        panel.message = "选择要分析的目录（只读扫描，不会修改任何文件）"
+        panel.prompt = L("扫描", "Scan")
+        panel.message = L("选择要分析的目录（只读扫描，不会修改任何文件）",
+                           "Choose a folder to analyze (read-only; nothing is modified)")
         if !scannedPath.isEmpty {
             panel.directoryURL = URL(fileURLWithPath: (scannedPath as NSString).expandingTildeInPath)
         }
@@ -122,20 +131,24 @@ final class DiskViewModel: ObservableObject {
         let expanded = (path as NSString).expandingTildeInPath
         var isDir: ObjCBool = false
         guard FileManager.default.fileExists(atPath: expanded, isDirectory: &isDir), isDir.boolValue else {
-            errorText = "目录不存在或不可读取：\(expanded)"
+            errorText = L("目录不存在或不可读取：\(expanded)", "Folder missing or unreadable: \(expanded)")
             return
         }
-        let url = URL(fileURLWithPath: expanded).standardizedFileURL
+        // /tmp 等符号链接根：先解析成真实路径，否则 FileManager.enumerator 返回 /private/... 路径，
+        // 与传入前缀错位，相对路径会算出伪条目（批 2 只在自测侧绕过，这里修生产路径）。
+        let url = URL(fileURLWithPath: Self.canonicalPath(expanded))
         let generation = nextGeneration()
         scannedPath = url.path
+        if !breadcrumb.isEmpty { breadcrumb[breadcrumb.count - 1] = url.path }
         isScanning = true
+        stopped = false
         errorText = nil
         entries = []
         largeFiles = []
         totalBytes = 0
         totalFiles = 0
         truncated = false
-        progressText = "准备扫描…"
+        progressText = L("准备扫描…", "Preparing…")
         viewMode = .items
         let threshold = largeFileThreshold
 
@@ -147,7 +160,8 @@ final class DiskViewModel: ObservableObject {
                     guard self.isCurrent(generation), self.isScanning else { return }
                     self.totalFiles = files
                     self.totalBytes = bytes
-                    self.progressText = "已扫描 \(files) 个文件 · \(Fmt.bytes(Double(bytes)))"
+                    self.progressText = L("已扫描 \(files) 个文件 · \(Fmt.bytes(Double(bytes)))",
+                                          "Scanned \(files) files · \(Fmt.bytes(Double(bytes)))")
                 }
             }
             DispatchQueue.main.async { [weak self] in
@@ -160,9 +174,18 @@ final class DiskViewModel: ObservableObject {
                 self.totalFiles = result.totalFiles
                 self.truncated = result.truncated
                 self.errorText = result.error
-                self.progressText = result.entries.isEmpty ? "该目录为空" : "扫描完成"
+                self.progressText = result.entries.isEmpty ? L("该目录为空", "Folder is empty") : L("扫描完成", "Scan complete")
             }
         }
+    }
+
+    /// 停止当前扫描：让 generation 失效（后台枚举在下个检查点退出），保留已统计的部分进度展示。
+    func stop() {
+        _ = nextGeneration()
+        guard isScanning else { return }
+        isScanning = false
+        stopped = true
+        progressText = L("已停止扫描", "Scan stopped")
     }
 
     private func nextGeneration() -> Int {
@@ -200,6 +223,8 @@ final class DiskViewModel: ObservableObject {
                              isCancelled: () -> Bool,
                              onProgress: @escaping (Int, Int64) -> Void) -> WalkResult {
         var result = WalkResult()
+        // 防御：无论调用方传的是原始路径还是链接路径，都以 realpath 作为前缀基准。
+        let url = URL(fileURLWithPath: canonicalPath(url.path))
         let fm = FileManager.default
         let keys: [URLResourceKey] = [.isDirectoryKey, .isSymbolicLinkKey,
                                       .fileSizeKey, .totalFileAllocatedSizeKey, .fileAllocatedSizeKey,
@@ -211,11 +236,12 @@ final class DiskViewModel: ObservableObject {
                                              options: [],
                                              errorHandler: { url, error in
                                                  if firstError == nil {
-                                                     firstError = "部分目录不可读：\(url.lastPathComponent)（\(error.localizedDescription)）"
+                                                     firstError = L("部分目录不可读：\(url.lastPathComponent)（\(error.localizedDescription)）",
+                                                                    "Some folders are unreadable: \(url.lastPathComponent) (\(error.localizedDescription))")
                                                  }
                                                  return true
                                              }) else {
-            result.error = "无法读取目录：\(url.path)"
+            result.error = L("无法读取目录：\(url.path)", "Cannot read folder: \(url.path)")
             return result
         }
 
@@ -300,10 +326,13 @@ final class DiskViewModel: ObservableObject {
 struct DiskView: View {
     @ObservedObject var model: DiskViewModel
 
-    private let quickPaths: [(String, String)] = [
-        ("主目录", "~"), ("下载", "~/Downloads"), ("文稿", "~/Documents"),
-        ("桌面", "~/Desktop"), ("应用程序", "/Applications"), ("资源库", "~/Library")
-    ]
+    private var quickPaths: [(String, String)] {
+        [
+            (L("主目录", "Home"), "~"), (L("下载", "Downloads"), "~/Downloads"),
+            (L("文稿", "Documents"), "~/Documents"), (L("桌面", "Desktop"), "~/Desktop"),
+            (L("应用程序", "Applications"), "/Applications"), (L("资源库", "Library"), "~/Library")
+        ]
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -332,8 +361,17 @@ struct DiskView: View {
                     StatusBanner(kind: .warning, title: error)
                 }
                 if model.truncated && !model.isScanning {
-                    StatusBanner(kind: .info, title: "结果可能不完整",
-                                 message: "已达到 \(model.maxFiles) 个文件的扫描上限；可先进入子目录再扫描。")
+                    StatusBanner(kind: .info,
+                                 title: L("结果可能不完整", "Results may be incomplete"),
+                                 message: L("已达到 \(model.maxFiles) 个文件的扫描上限；可先进入子目录再扫描。",
+                                            "Reached the \(model.maxFiles)-file limit; scan a subfolder instead."))
+                }
+                if model.stopped && !model.isScanning {
+                    StatusBanner(kind: .info,
+                                 title: L("扫描已停止", "Scan stopped"),
+                                 message: L("未保留部分结果；可重新扫描或换一个目录。",
+                                            "Partial results were discarded. Rescan or pick another folder."),
+                                 actionTitle: L("重新扫描", "Rescan")) { model.rescan() }
                 }
                 if !model.entries.isEmpty && !model.isScanning {
                     summaryBar
@@ -448,9 +486,9 @@ struct DiskView: View {
                     Text(model.progressText).font(.caption).foregroundStyle(.secondary)
                 }
                 Spacer()
-                Text(L("扫描期间可继续操作其他分区", "You can keep using other sections while scanning"))
-                    .font(.caption2)
-                    .foregroundStyle(.tertiary)
+                Button(L("停止", "Stop")) { model.stop() }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
             }
         }
     }
@@ -463,7 +501,7 @@ struct DiskView: View {
             Spacer()
             Picker("", selection: $model.viewMode) {
                 ForEach(DiskViewModel.ViewMode.allCases) { mode in
-                    Text(mode.rawValue).tag(mode)
+                    Text(mode.title).tag(mode)
                 }
             }
             .pickerStyle(.segmented)
@@ -490,6 +528,13 @@ struct DiskView: View {
                            title: L("该目录没有可显示的项目", "Nothing to Show"),
                            message: L("该目录为空，或没有可统计大小的项目。可返回上一级或换一个目录。",
                                       "This folder is empty or has nothing measurable. Go up a level or pick another folder."),
+                           actionTitle: L("重新扫描", "Rescan")) { model.rescan() }
+                .frame(maxHeight: .infinity)
+        } else if model.stopped && model.entries.isEmpty {
+            EmptyStateView(icon: "stop.circle",
+                           title: L("已停止扫描", "Scan Stopped"),
+                           message: L("扫描在完成前被停止，未保留部分结果。可重新扫描当前目录。",
+                                      "The scan stopped before finishing and partial results were discarded. You can rescan this folder."),
                            actionTitle: L("重新扫描", "Rescan")) { model.rescan() }
                 .frame(maxHeight: .infinity)
         } else if model.entries.isEmpty && model.isScanning {
@@ -529,8 +574,8 @@ struct DiskView: View {
             LazyVStack(spacing: 0) {
                 let items: [DiskEntry] = model.viewMode == .items ? model.entries : model.largeFiles
                 if items.isEmpty {
-                    Text(L("未发现大于 ", "No files larger than ")
-                         + Fmt.bytes(Double(model.largeFileThreshold)) + L(" 的单个文件", ""))
+                    Text(L("未发现大于 \(Fmt.bytes(Double(model.largeFileThreshold))) 的单个文件",
+                           "No files larger than \(Fmt.bytes(Double(model.largeFileThreshold)))"))
                         .font(.callout)
                         .foregroundStyle(.secondary)
                         .frame(maxWidth: .infinity)
@@ -656,8 +701,8 @@ extension DiskViewModel {
         // 指向 /System 的符号链接，不应被跟随。
         try? fm.createSymbolicLink(atPath: root + "/syslink", withDestinationPath: "/System")
 
-        // 先解析符号链接：/tmp 在 macOS 上指向 /private/tmp，否则 walk 的相对路径前缀会错位。
-        let scanRoot = URL(fileURLWithPath: canonicalPath(root))
+        // 故意传未解析的 /tmp 路径：walk 内部必须自己 realpath（生产修复点，防止前缀错位）。
+        let scanRoot = URL(fileURLWithPath: root)
         let result = walk(url: scanRoot, limit: 1_000_000,
                           isCancelled: { false }, onProgress: { _, _ in })
         let real = (try? fm.attributesOfItem(atPath: root + "/real.bin")[.size] as? Int64) ?? 0
@@ -696,8 +741,8 @@ extension DiskViewModel {
                 "error": exists ? "目标不是目录：\(url.path)" : "目录不存在：\(url.path)"
             ])
         }
-        // 先解析符号链接：/tmp 在 macOS 上指向 /private/tmp，否则 walk 的相对路径前缀会错位。
-        let scanRoot = URL(fileURLWithPath: canonicalPath(url.path))
+        // 故意传未解析的 /tmp 路径：walk 内部必须自己 realpath（生产修复点，防止前缀错位）。
+        let scanRoot = URL(fileURLWithPath: url.path)
         let result = walk(url: scanRoot, limit: 1_000_000,
                           isCancelled: { false }, onProgress: { _, _ in })
         let top = result.entries.prefix(10).map { entry -> [String: Any] in
@@ -707,7 +752,7 @@ extension DiskViewModel {
             "mode": "disk-scan",
             "ok": result.error == nil,
             "path": url.path,
-            "scannedPath": scanRoot.path,
+            "scannedPath": canonicalPath(url.path),
             "bytes": result.totalBytes,
             "files": result.totalFiles,
             "truncated": result.truncated,
