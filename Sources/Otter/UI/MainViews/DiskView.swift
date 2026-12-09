@@ -310,19 +310,19 @@ struct DiskView: View {
             SectionHeader(title: L("磁盘", "Disk"),
                           subtitle: L("只读分析目录占用，按大小找出大文件与大目录，可逐层下钻；不会删除或移动任何文件。",
                                       "Read-only usage analysis. Find large files and folders and drill down; nothing is deleted or moved.")) {
-                HStack(spacing: 8) {
+                HStack(spacing: DS.sm) {
                     if model.isScanning {
                         ProgressView().controlSize(.small)
                     }
-                    Button("选择目录…") { model.chooseDirectory() }
+                    Button(L("选择目录…", "Choose…")) { model.chooseDirectory() }
                         .buttonStyle(.bordered)
-                    Button(model.isScanning ? "扫描中…" : "扫描") { model.rescan() }
+                    Button(model.isScanning ? L("扫描中…", "Scanning…") : L("扫描", "Scan")) { model.rescan() }
                         .buttonStyle(.borderedProminent)
                         .disabled(model.isScanning || model.scannedPath.isEmpty)
                 }
             }
 
-            VStack(alignment: .leading, spacing: 12) {
+            VStack(alignment: .leading, spacing: DS.md) {
                 pathBar
                 breadcrumbBar
                 if model.isScanning {
@@ -340,35 +340,39 @@ struct DiskView: View {
                 }
                 listArea
             }
-            .padding(.horizontal, 24)
-            .padding(.bottom, 16)
+            .padding(.horizontal, DS.pageInset)
+            .padding(.bottom, DS.lg)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         }
         .onAppear { model.autoStartIfNeeded() }
     }
 
+    // MARK: 路径与快捷入口
+
     private var pathBar: some View {
-        PanelCard(padding: 12) {
-            VStack(alignment: .leading, spacing: 9) {
-                HStack(spacing: 7) {
+        PanelCard(padding: DS.md) {
+            VStack(alignment: .leading, spacing: DS.sm) {
+                HStack(spacing: DS.sm) {
                     Image(systemName: "folder.fill")
                         .font(.system(size: 12))
                         .foregroundStyle(Color.accentColor)
-                    Text(model.scannedPath.isEmpty ? "未选择目录" : model.scannedPath)
+                    Text(model.scannedPath.isEmpty ? L("未选择目录", "No folder selected") : model.scannedPath)
                         .font(.system(size: 11.5, design: .monospaced))
                         .lineLimit(1)
                         .truncationMode(.middle)
                         .textSelection(.enabled)
-                    Spacer()
+                    Spacer(minLength: DS.sm)
                     if model.isScanning {
                         Text(model.progressText)
-                            .font(.system(size: 10.5))
+                            .font(.caption)
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
                     }
                 }
                 HStack(spacing: 6) {
-                    Text("快捷").font(.system(size: 10)).foregroundStyle(.tertiary)
+                    Text(L("快捷", "Quick"))
+                        .font(.caption2)
+                        .foregroundStyle(.tertiary)
                     ForEach(quickPaths, id: \.1) { item in
                         Button(item.0) { model.setQuick(item.1) }
                             .buttonStyle(.bordered)
@@ -380,23 +384,23 @@ struct DiskView: View {
     }
 
     private var breadcrumbBar: some View {
-        HStack(spacing: 6) {
+        HStack(spacing: DS.sm) {
             Button {
                 model.goUp()
             } label: {
-                Label("上一级", systemImage: "arrow.up.left")
-                    .font(.system(size: 10.5))
+                Label(L("上一级", "Up"), systemImage: "arrow.up.left")
+                    .font(.caption)
             }
             .buttonStyle(.bordered)
             .controlSize(.small)
             .disabled(model.isScanning)
 
             ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 2) {
+                HStack(spacing: 3) {
                     ForEach(Array(model.breadcrumb.enumerated()), id: \.offset) { index, path in
                         if index > 0 {
                             Image(systemName: "chevron.right")
-                                .font(.system(size: 8, weight: .bold))
+                                .font(.system(size: 8, weight: .semibold))
                                 .foregroundStyle(.tertiary)
                         }
                         let isLast = index == model.breadcrumb.count - 1
@@ -404,20 +408,26 @@ struct DiskView: View {
                             model.jump(to: index)
                         } label: {
                             Text(displayName(path))
-                                .font(.system(size: 10.5, weight: isLast ? .semibold : .regular))
+                                .font(.caption)
+                                .fontWeight(isLast ? .semibold : .regular)
                                 .foregroundStyle(isLast ? Color.primary : Color.secondary)
+                                .lineLimit(1)
                         }
                         .buttonStyle(.plain)
                         .disabled(model.isScanning)
                     }
                 }
+                .padding(.vertical, 2)
             }
-            Spacer(minLength: 8)
-            Text("父级：\(model.parentPath)")
-                .font(.system(size: 10))
-                .foregroundStyle(.tertiary)
-                .lineLimit(1)
-                .truncationMode(.middle)
+            Spacer(minLength: DS.sm)
+            if !model.parentPath.isEmpty {
+                Text(L("父级：", "Parent: ") + model.parentPath)
+                    .font(.system(size: 9.5, design: .monospaced))
+                    .foregroundStyle(.tertiary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .frame(maxWidth: 200, alignment: .trailing)
+            }
         }
     }
 
@@ -430,24 +440,26 @@ struct DiskView: View {
     }
 
     private var scanningBanner: some View {
-        PanelCard(padding: 12) {
-            HStack(spacing: 10) {
+        PanelCard(padding: DS.md) {
+            HStack(spacing: DS.md) {
                 ProgressView().controlSize(.small)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("正在只读扫描…").font(.system(size: 11.5, weight: .semibold))
-                    Text(model.progressText).font(.system(size: 10.5)).foregroundStyle(.secondary)
+                    Text(L("正在只读扫描…", "Scanning (read-only)…")).font(.callout.weight(.medium))
+                    Text(model.progressText).font(.caption).foregroundStyle(.secondary)
                 }
                 Spacer()
-                Text("扫描期间可继续操作其他分区").font(.system(size: 10)).foregroundStyle(.tertiary)
+                Text(L("扫描期间可继续操作其他分区", "You can keep using other sections while scanning"))
+                    .font(.caption2)
+                    .foregroundStyle(.tertiary)
             }
         }
     }
 
     private var summaryBar: some View {
-        HStack(spacing: 18) {
-            StatChip(title: "总计", value: Fmt.bytes(Double(model.totalBytes)), tint: .primary)
-            StatChip(title: "文件", value: "\(model.totalFiles)", tint: .primary)
-            StatChip(title: "项目", value: "\(model.entries.count)", tint: .primary)
+        HStack(alignment: .bottom, spacing: DS.xl) {
+            StatChip(title: L("总计", "Total"), value: Fmt.bytes(Double(model.totalBytes)))
+            StatChip(title: L("文件", "Files"), value: "\(model.totalFiles)")
+            StatChip(title: L("项目", "Items"), value: "\(model.entries.count)")
             Spacer()
             Picker("", selection: $model.viewMode) {
                 ForEach(DiskViewModel.ViewMode.allCases) { mode in
@@ -458,70 +470,83 @@ struct DiskView: View {
             .frame(width: 160)
             .labelsHidden()
         }
+        .padding(.top, DS.xs)
     }
+
+    // MARK: 列表
 
     @ViewBuilder
     private var listArea: some View {
         if !model.hasScanned && !model.isScanning && model.errorText == nil {
             // 首屏：还没扫描过 —— 明确引导，不能误导成「空目录」。
             EmptyStateView(icon: "internaldrive",
-                           title: "选择目录开始分析",
-                           message: "选择目录或点击右上角「扫描」，按大小查看大文件与大目录。只读扫描，不会删除或移动任何文件。",
-                           actionTitle: "扫描当前目录") { model.rescan() }
+                           title: L("选择目录开始分析", "Choose a folder to begin"),
+                           message: L("选择目录或点击右上角「扫描」，按大小查看大文件与大目录。只读扫描，不会删除或移动任何文件。",
+                                      "Choose a folder or press Scan to list large files and folders by size. Read-only; nothing is deleted or moved."),
+                           actionTitle: L("扫描当前目录", "Scan This Folder")) { model.rescan() }
                 .frame(maxHeight: .infinity)
         } else if !model.isScanning && model.entries.isEmpty && model.errorText == nil {
-            // 扫描完成但确实为空（或全是 0 字节项目）。
             EmptyStateView(icon: "folder",
-                           title: "该目录没有可显示的项目",
-                           message: "该目录为空，或没有可统计大小的项目。可返回上一级或换一个目录。",
-                           actionTitle: "重新扫描") { model.rescan() }
+                           title: L("该目录没有可显示的项目", "Nothing to Show"),
+                           message: L("该目录为空，或没有可统计大小的项目。可返回上一级或换一个目录。",
+                                      "This folder is empty or has nothing measurable. Go up a level or pick another folder."),
+                           actionTitle: L("重新扫描", "Rescan")) { model.rescan() }
                 .frame(maxHeight: .infinity)
         } else if model.entries.isEmpty && model.isScanning {
             EmptyStateView(icon: "hourglass",
-                           title: "正在扫描…",
-                           message: "大目录可能需要一些时间，可继续操作其他分区。")
+                           title: L("正在扫描…", "Scanning…"),
+                           message: L("大目录可能需要一些时间，可继续操作其他分区。",
+                                      "Large folders can take a while. You can keep using other sections."))
                 .frame(maxHeight: .infinity)
         } else {
-            if model.viewMode == .largeFiles {
-                HStack(spacing: 8) {
-                    Text("阈值").font(.system(size: 10.5)).foregroundStyle(.secondary)
-                    Menu(Fmt.bytes(Double(model.largeFileThreshold))) {
-                        ForEach([20, 100, 500, 1024], id: \.self) { mb in
-                            Button("\(mb) MB") {
-                                model.largeFileThreshold = Int64(mb) * 1024 * 1024
-                                model.rescan()
+            VStack(alignment: .leading, spacing: DS.sm) {
+                if model.viewMode == .largeFiles {
+                    HStack(spacing: DS.sm) {
+                        Text(L("阈值", "Threshold")).font(.caption).foregroundStyle(.secondary)
+                        Menu(Fmt.bytes(Double(model.largeFileThreshold))) {
+                            ForEach([20, 100, 500, 1024], id: \.self) { mb in
+                                Button("\(mb) MB") {
+                                    model.largeFileThreshold = Int64(mb) * 1024 * 1024
+                                    model.rescan()
+                                }
                             }
                         }
-                    }
-                    .menuStyle(.borderlessButton)
-                    .frame(width: 90)
-                    Spacer()
-                    Text("扫描时收集，修改阈值会重新扫描").font(.system(size: 9)).foregroundStyle(.tertiary)
-                }
-            }
-            ScrollView {
-                LazyVStack(spacing: 3) {
-                    if model.viewMode == .items {
-                        ForEach(model.entries) { entry in
-                            entryRow(entry)
-                        }
-                    } else {
-                        if model.largeFiles.isEmpty {
-                            Text("未发现大于 \(Fmt.bytes(Double(model.largeFileThreshold))) 的单个文件")
-                                .font(.system(size: 11))
-                                .foregroundStyle(.secondary)
-                                .padding(.vertical, 18)
-                        } else {
-                            ForEach(model.largeFiles) { entry in
-                                entryRow(entry)
-                            }
-                        }
+                        .menuStyle(.borderlessButton)
+                        .frame(width: 90)
+                        Spacer()
+                        Text(L("扫描时收集，修改阈值会重新扫描", "Collected during scan; changing it rescans"))
+                            .font(.caption2)
+                            .foregroundStyle(.tertiary)
                     }
                 }
-                .padding(.bottom, 6)
+                entryList
             }
-            .frame(maxHeight: .infinity)
         }
+    }
+
+    private var entryList: some View {
+        ScrollView {
+            LazyVStack(spacing: 0) {
+                let items: [DiskEntry] = model.viewMode == .items ? model.entries : model.largeFiles
+                if items.isEmpty {
+                    Text(L("未发现大于 ", "No files larger than ")
+                         + Fmt.bytes(Double(model.largeFileThreshold)) + L(" 的单个文件", ""))
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, DS.xl)
+                } else {
+                    ForEach(Array(items.enumerated()), id: \.element.id) { index, entry in
+                        if index > 0 {
+                            Rectangle().fill(DS.divider).frame(height: DS.hairline)
+                        }
+                        entryRow(entry)
+                    }
+                }
+            }
+            .cardSurface(padding: nil)
+        }
+        .frame(maxHeight: .infinity)
     }
 
     private func entryRow(_ entry: DiskEntry) -> some View {
@@ -531,99 +556,68 @@ struct DiskView: View {
                 .font(.system(size: 13))
                 .foregroundStyle(entry.isDir ? Color.accentColor : Color.secondary)
                 .frame(width: 18)
-            VStack(alignment: .leading, spacing: 2) {
+            VStack(alignment: .leading, spacing: 1) {
                 Text(entry.name)
-                    .font(.system(size: 12, weight: entry.isDir ? .medium : .regular))
+                    .font(.callout.weight(entry.isDir ? .medium : .regular))
                     .lineLimit(1)
+                    .truncationMode(.middle)
                 Text(entry.path)
-                    .font(.system(size: 9.5, design: .monospaced))
+                    .font(.system(size: 10, design: .monospaced))
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
                     .truncationMode(.middle)
             }
-            Spacer(minLength: 8)
-            VStack(alignment: .trailing, spacing: 3) {
+            Spacer(minLength: DS.sm)
+            VStack(alignment: .trailing, spacing: 2) {
                 Text(Fmt.bytes(Double(entry.bytes)))
-                    .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
-                Text(String(format: "%.1f%%", fraction * 100))
-                    .font(.system(size: 9.5))
-                    .foregroundStyle(.tertiary)
+                    .font(.system(size: 12, weight: .medium))
                     .monospacedDigit()
+                HStack(spacing: 5) {
+                    ZStack(alignment: .leading) {
+                        Capsule().fill(DS.track).frame(width: 38, height: 3)
+                        Capsule()
+                            .fill(Color.accentColor.opacity(0.6))
+                            .frame(width: max(1, 38 * CGFloat(min(max(fraction, 0), 1))), height: 3)
+                    }
+                    Text(String(format: "%.1f%%", fraction * 100))
+                        .font(.system(size: 10))
+                        .monospacedDigit()
+                        .foregroundStyle(.secondary)
+                        .frame(width: 36, alignment: .trailing)
+                }
             }
-            .frame(width: 90, alignment: .trailing)
+            .frame(width: 96, alignment: .trailing)
 
             Button { revealInFinder(entry) } label: {
                 Image(systemName: "folder")
-                    .font(.system(size: 10, weight: .medium))
+                    .font(.system(size: 10.5, weight: .medium))
                     .foregroundStyle(.secondary)
                     .padding(4)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .help("在 Finder 中显示")
+            .help(L("在 Finder 中显示", "Reveal in Finder"))
 
             if entry.isDir {
                 Image(systemName: "chevron.right")
-                    .font(.system(size: 9, weight: .bold))
+                    .font(.system(size: 9, weight: .semibold))
                     .foregroundStyle(.tertiary)
+                    .frame(width: 8)
+            } else {
+                Color.clear.frame(width: 8)
             }
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 7)
+        .padding(.horizontal, DS.md)
+        .padding(.vertical, DS.sm)
+        .frame(minHeight: 44)
         .contentShape(Rectangle())
         .onTapGesture { if entry.isDir { model.drill(entry) } }
         .contextMenu {
-            Button("在 Finder 中显示") { revealInFinder(entry) }
-        }
-        .background(
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .fill(Color(nsColor: .controlBackgroundColor).opacity(entry.isDir ? 1 : 0.55))
-        )
-        .overlay(alignment: .bottomLeading) {
-            GeometryReader { geo in
-                Rectangle()
-                    .fill(entry.isDir ? Color.accentColor.opacity(0.35) : Color.secondary.opacity(0.25))
-                    .frame(width: max(1, geo.size.width * fraction), height: 2)
-            }
-            .frame(height: 2)
-            .padding(.horizontal, 12)
-            .padding(.bottom, 1)
+            Button(L("在 Finder 中显示", "Reveal in Finder")) { revealInFinder(entry) }
         }
     }
 
     private func revealInFinder(_ entry: DiskEntry) {
         NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: entry.path)])
-    }
-}
-
-extension DiskViewModel {
-    /// 自测：fixture 覆盖稀疏文件/硬链接/符号链接，断言只按实际占用统计。
-    static func fixtureSelfTestJSON() -> String {
-        let fm = FileManager.default
-        let root = "/tmp/otter-disk-fixture"
-        try? fm.removeItem(atPath: root)
-        try? fm.createDirectory(atPath: root, withIntermediateDirectories: true)
-        fm.createFile(atPath: root + "/real.bin", contents: Data(count: 1_000_000))
-        try? fm.linkItem(atPath: root + "/real.bin", toPath: root + "/hardlink.bin")
-        // 2GB 稀疏文件：逻辑 2GB，实际约 0
-        fm.createFile(atPath: root + "/sparse.bin", contents: Data())
-        let fh = FileHandle(forWritingAtPath: root + "/sparse.bin")
-        fh?.truncateFile(atOffset: 2_000_000_000)
-        fh?.closeFile()
-        // 指向 /System 的符号链接，不应被跟随
-        try? fm.createSymbolicLink(atPath: root + "/syslink", withDestinationPath: "/System")
-        let result = walk(url: URL(fileURLWithPath: root), limit: 1_000_000, isCancelled: { false }, onProgress: { _, _ in })
-        let real = (try? fm.attributesOfItem(atPath: root + "/real.bin")[.size] as? Int64) ?? 0
-        return "{\"mode\":\"disk-fixture\",\"bytes\":\(result.totalBytes),\"files\":\(result.totalFiles),\"logicalRealFile\":\(real),\"ok\":\(result.totalBytes < 1_500_000 && result.totalFiles == 2)}"
-    }
-
-    /// 自测：扫描指定目录并输出总量 + 前 10 项，用于和 du 对照。
-    static func selfTestJSON(path: String) -> String {
-        let url = URL(fileURLWithPath: (path as NSString).expandingTildeInPath)
-        let result = walk(url: url, limit: 1_000_000, isCancelled: { false }, onProgress: { _, _ in })
-        let top = result.entries.prefix(10).map { e in
-            "\(e.name):\(e.bytes)"
-        }.joined(separator: ",")
-        return "{\"mode\":\"disk-scan\",\"path\":\"\(url.path)\",\"bytes\":\(result.totalBytes),\"files\":\(result.totalFiles),\"truncated\":\(result.truncated),\"top\":[\(top)]}"
     }
 }

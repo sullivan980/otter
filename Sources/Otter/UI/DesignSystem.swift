@@ -85,7 +85,8 @@ private struct CardSurface: ViewModifier {
         content
             .padding(padding ?? 0)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(DS.surface, in: DS.shape(radius))
+            .background(DS.surface)
+            .clipShape(DS.shape(radius))
             .overlay(DS.shape(radius).strokeBorder(DS.stroke, lineWidth: DS.hairline))
     }
 }
