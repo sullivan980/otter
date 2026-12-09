@@ -29,7 +29,7 @@ struct MainRootView: View {
         }
         .animation(.easeOut(duration: 0.2), value: results.current?.id)
         .ignoresSafeArea(.container, edges: .top)
-        .frame(minWidth: 800, minHeight: 540)
+        .frame(minWidth: 780, minHeight: 520)
     }
 
     @ViewBuilder

@@ -97,10 +97,6 @@ extension View {
         modifier(CardSurface(radius: radius, padding: padding))
     }
 
-    /// 只画 1px 描边（用于自绘背景的卡片）。
-    func hairlineBorder(radius: CGFloat = DS.cardRadius) -> some View {
-        overlay(DS.shape(radius).strokeBorder(DS.stroke, lineWidth: DS.hairline))
-    }
 }
 
 // MARK: - 指标数值

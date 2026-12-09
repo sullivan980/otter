@@ -77,26 +77,16 @@ struct SettingsView: View {
 
             rowSeparator
 
-            settingRow(L("显示獭图标", "Show Otter Icon")) {
-                Toggle("", isOn: $showIcon)
-                    .toggleStyle(.checkbox)
-                    .labelsHidden()
-                    .onChange(of: showIcon) { v in
-                        Prefs.shared.menuBarShowIcon = v
-                        NotificationCenter.default.post(name: ShellPrefs.changedNotification, object: nil)
-                    }
+            toggleRow(L("显示獭图标", "Show Otter Icon"), $showIcon) { v in
+                Prefs.shared.menuBarShowIcon = v
+                NotificationCenter.default.post(name: ShellPrefs.changedNotification, object: nil)
             }
 
             rowSeparator
 
-            settingRow(L("高负载变色（≥85% 红）", "Color by Load (≥85% Red)")) {
-                Toggle("", isOn: $colorByLoad)
-                    .toggleStyle(.checkbox)
-                    .labelsHidden()
-                    .onChange(of: colorByLoad) { v in
-                        Prefs.shared.colorByLoad = v
-                        NotificationCenter.default.post(name: ShellPrefs.changedNotification, object: nil)
-                    }
+            toggleRow(L("高负载变色（≥85% 红）", "Color by Load (≥85% Red)"), $colorByLoad) { v in
+                Prefs.shared.colorByLoad = v
+                NotificationCenter.default.post(name: ShellPrefs.changedNotification, object: nil)
             }
         }
     }
@@ -115,11 +105,8 @@ struct SettingsView: View {
 
     private var alertsGroup: some View {
         settingsGroup(L("阈值告警", "Alerts")) {
-            settingRow(L("资源持续过高时发送系统通知", "Notify when resource usage stays high")) {
-                Toggle("", isOn: $alertsEnabled)
-                    .toggleStyle(.checkbox)
-                    .labelsHidden()
-                    .onChange(of: alertsEnabled) { Prefs.shared.alertsEnabled = $0 }
+            toggleRow(L("资源持续过高时发送系统通知", "Notify when resource usage stays high"), $alertsEnabled) { v in
+                Prefs.shared.alertsEnabled = v
             }
             if alertsEnabled {
                 rowSeparator
@@ -151,21 +138,13 @@ struct SettingsView: View {
 
     private var generalGroup: some View {
         settingsGroup(L("通用", "General")) {
-            settingRow(L("登录时自动启动", "Launch at Login")) {
-                Toggle("", isOn: $launchAtLogin)
-                    .toggleStyle(.checkbox)
-                    .labelsHidden()
-                    .onChange(of: launchAtLogin) { v in
-                        Prefs.shared.launchAtLogin = v
-                        LoginItem.setEnabled(v)
-                    }
+            toggleRow(L("登录时自动启动", "Launch at Login"), $launchAtLogin) { v in
+                Prefs.shared.launchAtLogin = v
+                LoginItem.setEnabled(v)
             }
             rowSeparator
-            settingRow(L("启用系统通知", "Enable Notifications")) {
-                Toggle("", isOn: $notificationsEnabled)
-                    .toggleStyle(.checkbox)
-                    .labelsHidden()
-                    .onChange(of: notificationsEnabled) { Prefs.shared.notificationsEnabled = $0 }
+            toggleRow(L("启用系统通知", "Enable Notifications"), $notificationsEnabled) { v in
+                Prefs.shared.notificationsEnabled = v
             }
             rowSeparator
             settingRow(L("界面语言", "Language")) {
@@ -270,6 +249,24 @@ struct SettingsView: View {
             }
             .cardSurface(padding: DS.md)
         }
+    }
+
+    /// 开关行：右侧复选框，点标题文字也能切换（保持原有交互语义）。
+    private func toggleRow(_ title: String, _ binding: Binding<Bool>, onChange: @escaping (Bool) -> Void) -> some View {
+        HStack(spacing: DS.md) {
+            Text(title)
+                .font(.callout)
+                .contentShape(Rectangle())
+                .onTapGesture { binding.wrappedValue.toggle() }
+            Spacer(minLength: DS.md)
+            Toggle("", isOn: binding)
+                .toggleStyle(.checkbox)
+                .labelsHidden()
+                .accessibilityLabel(title)
+                .onChange(of: binding.wrappedValue) { onChange($0) }
+        }
+        .frame(minHeight: 26)
+        .padding(.vertical, 4)
     }
 
     private func settingRow<Control: View>(_ title: String, @ViewBuilder control: () -> Control) -> some View {
