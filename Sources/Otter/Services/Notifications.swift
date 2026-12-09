@@ -25,7 +25,7 @@ final class Notifications: NSObject, UNUserNotificationCenterDelegate {
         UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { [weak self] ok, err in
             self?.authorized = ok
             if !ok, let err = err {
-                self?.lastErrorMessage = "通知授权失败：\(err.localizedDescription)"
+                self?.lastErrorMessage = L("通知授权失败：\(err.localizedDescription)", "Notification authorization failed: \(err.localizedDescription)")
                 NSLog("[otter] 通知授权失败: %@", err.localizedDescription)
             }
             if let completion = completion {
@@ -61,8 +61,8 @@ final class Notifications: NSObject, UNUserNotificationCenterDelegate {
                     let errText = (err?.localizedDescription ?? "").replacingOccurrences(of: "\"", with: "'")
                     let status = after.authorizationStatus
                     let native = (status == .authorized || status == .provisional)
-                    self.post(title: "Otter 通知自检",
-                              body: native ? "原生通知通道可用。" : "原生通知被系统拒绝，已用脚本通道投递。",
+                    self.post(title: L("Otter 通知自检", "Otter Notification Self-test"),
+                              body: native ? L("原生通知通道可用。", "Native notifications are available.") : L("原生通知被系统拒绝，已用脚本通道投递。", "Native notifications were denied; falling back to script delivery."),
                               section: nil)
                     let json = "{\"mode\":\"notify\",\"before\":\(before.authorizationStatus.rawValue),\"after\":\(status.rawValue),\"granted\":\(ok),\"native\":\(native),\"error\":\"\(errText)\"}"
                     DispatchQueue.main.async { completion(json) }
@@ -104,7 +104,7 @@ final class Notifications: NSObject, UNUserNotificationCenterDelegate {
         let req = UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil)
         UNUserNotificationCenter.current().add(req) { [weak self] error in
             guard let error = error else { return }
-            self?.lastErrorMessage = "通知发送失败：\(error.localizedDescription)"
+            self?.lastErrorMessage = L("通知发送失败：\(error.localizedDescription)", "Failed to send notification: \(error.localizedDescription)")
             NSLog("[otter] 通知发送失败: %@", error.localizedDescription)
         }
     }
@@ -122,36 +122,38 @@ final class Notifications: NSObject, UNUserNotificationCenterDelegate {
             try p.run()
             p.waitUntilExit()
             if p.terminationStatus != 0 {
-                lastErrorMessage = "通知发送失败（osascript 退出码 \(p.terminationStatus)）"
+                lastErrorMessage = L("通知发送失败（osascript 退出码 \(p.terminationStatus)）", "Failed to send notification (osascript exit \(p.terminationStatus))")
             }
         } catch {
-            lastErrorMessage = "通知发送失败：\(error.localizedDescription)"
+            lastErrorMessage = L("通知发送失败：\(error.localizedDescription)", "Failed to send notification: \(error.localizedDescription)")
         }
     }
 
     // MARK: - 便捷文案（清理 / 卸载）
 
     func postCleanFinished(freedBytes: Int64) {
-        post(title: "清理完成",
-             body: "已释放 \(Fmt.bytes(Double(max(0, freedBytes)))) 空间",
+        post(title: L("清理完成", "Clean Complete"),
+             body: L("已释放 \(Fmt.bytes(Double(max(0, freedBytes)))) 空间",
+                     "\(Fmt.bytes(Double(max(0, freedBytes)))) reclaimed"),
              section: "clean")
     }
 
     func postCleanFailed(_ reason: String) {
-        post(title: "清理没有完成",
-             body: reason.isEmpty ? "请稍后重试，或在主界面查看日志。" : reason,
+        post(title: L("清理没有完成", "Clean Did Not Finish"),
+             body: reason.isEmpty ? L("请稍后重试，或在主界面查看日志。", "Try again later or check the log in the main window.") : reason,
              section: "clean")
     }
 
     func postUninstallFinished(app: String, bytes: Int64) {
-        post(title: "卸载完成",
-             body: "\(app) 及其残留已移入废纸篓，共 \(Fmt.bytes(Double(max(0, bytes))))",
+        post(title: L("卸载完成", "Uninstall Complete"),
+             body: L("\(app) 及其残留已移入废纸篓，共 \(Fmt.bytes(Double(max(0, bytes))))",
+                     "\(app) and its leftovers were moved to Trash (\(Fmt.bytes(Double(max(0, bytes)))))"),
              section: "uninstall")
     }
 
     func postUninstallFailed(app: String, reason: String) {
-        post(title: "卸载没有完成",
-             body: reason.isEmpty ? "\(app) 未能移入废纸篓，请重试。" : reason,
+        post(title: L("卸载没有完成", "Uninstall Did Not Finish"),
+             body: reason.isEmpty ? L("\(app) 未能移入废纸篓，请重试。", "\(app) could not be moved to Trash; please retry.") : reason,
              section: "uninstall")
     }
 

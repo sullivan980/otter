@@ -19,10 +19,10 @@ enum MetricKind: String, CaseIterable, Identifiable {
     var title: String {
         switch self {
         case .cpu: return "CPU"
-        case .mem: return "内存"
-        case .disk: return "磁盘"
-        case .up: return "上传"
-        case .down: return "下载"
+        case .mem: return L("内存", "Mem")
+        case .disk: return L("磁盘", "Disk")
+        case .up: return L("上传", "Up")
+        case .down: return L("下载", "Down")
         }
     }
 
@@ -73,7 +73,7 @@ enum MetricKind: String, CaseIterable, Identifiable {
 
     /// HUD 卡片副标题
     func subtitle(_ m: SystemMetrics) -> String {
-        guard m.isReady else { return "读取中…" }
+        guard m.isReady else { return L("读取中…", "Loading…") }
         switch self {
         case .mem, .disk:
             let used = (self == .mem) ? Double(m.memUsedBytes) : Double(m.diskUsedBytes)
@@ -81,10 +81,12 @@ enum MetricKind: String, CaseIterable, Identifiable {
             guard total > 0 else { return "-- / --" }
             return Fmt.bytes(used) + " / " + Fmt.bytes(total)
         case .cpu:
-            return m.coreCount > 0 ? "\(m.coreCount) 核 · 已开机 \(Fmt.uptime(m.uptime))" : "读取中…"
+            return m.coreCount > 0
+                ? L("\(m.coreCount) 核 · 已开机 \(Fmt.uptime(m.uptime))", "\(m.coreCount) cores · up \(Fmt.uptime(m.uptime))")
+                : L("读取中…", "Loading…")
         case .up, .down:
             let peak = ShellState.shared.historyValues(self, count: 60).max() ?? 0
-            return peak > 0 ? "近期峰值 " + Fmt.rate(peak) : "实时速率"
+            return peak > 0 ? L("近期峰值 ", "Recent peak ") + Fmt.rate(peak) : L("实时速率", "Live rate")
         }
     }
 
@@ -110,26 +112,26 @@ enum MenuBarPreset: String, CaseIterable, Identifiable {
 
     var title: String {
         switch self {
-        case .minimal: return "极简"
-        case .dual: return "双指标"
-        case .single: return "单指标 + 趋势"
-        case .custom: return "自定义"
+        case .minimal: return L("极简", "Minimal")
+        case .dual: return L("双指标", "Dual")
+        case .single: return L("单指标 + 趋势", "Single + Trend")
+        case .custom: return L("自定义", "Custom")
         }
     }
 
     var subtitle: String {
         switch self {
-        case .minimal: return "只留獭图标，悬停看详情"
-        case .dual: return "CPU + 内存，默认推荐"
-        case .single: return "挑一个指标 + 8 格迷你趋势"
-        case .custom: return "5 个指标自由勾选与排序"
+        case .minimal: return L("只留獭图标，悬停看详情", "Icon only; hover for details")
+        case .dual: return L("CPU + 内存，默认推荐", "CPU + Memory (recommended)")
+        case .single: return L("挑一个指标 + 8 格迷你趋势", "One metric with an 8-bar trend")
+        case .custom: return L("5 个指标自由勾选与排序", "Pick and order any of the 5 metrics")
         }
     }
 
     /// 引导 / 设置页示意文本
     var preview: String {
         switch self {
-        case .minimal: return "獭图标"
+        case .minimal: return L("獭图标", "Otter icon")
         case .dual: return "42%  61%"
         case .single: return "42%  ▁▃▅▂▇▆▃▂"
         case .custom: return "42%  61%  78%"

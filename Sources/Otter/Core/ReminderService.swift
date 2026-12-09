@@ -21,16 +21,18 @@ enum ReminderService {
                                lastRemindedAt: Prefs.shared.lastLowDiskReminderAt,
                                now: now) {
             Prefs.shared.lastLowDiskReminderAt = now.timeIntervalSince1970
-            Notifications.shared.post(title: "磁盘空间不足",
-                                      body: "磁盘已用 \(Fmt.percent(metrics.diskUsedPercent))，建议清理。",
+            Notifications.shared.post(title: L("磁盘空间不足", "Low Disk Space"),
+                                      body: L("磁盘已用 \(Fmt.percent(metrics.diskUsedPercent))，建议清理。",
+                                              "Disk is \(Fmt.percent(metrics.diskUsedPercent)) full; consider cleaning up."),
                                       section: "clean")
         }
         let days = Prefs.shared.cleanReminderDays
         if shouldRemindClean(lastCleanAt: Prefs.shared.lastCleanAt, intervalDays: days, now: now),
            now.timeIntervalSince1970 - Prefs.shared.lastCleanReminderAt >= Double(days) * 86400 {
             Prefs.shared.lastCleanReminderAt = now.timeIntervalSince1970
-            Notifications.shared.post(title: "该清理一下了",
-                                      body: "距离上次清理已超过 \(days) 天。",
+            Notifications.shared.post(title: L("该清理一下了", "Time to Clean Up"),
+                                      body: L("距离上次清理已超过 \(days) 天。",
+                                              "It has been more than \(days) days since the last clean."),
                                       section: "clean")
         }
     }

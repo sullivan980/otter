@@ -44,7 +44,7 @@ struct OperationResultCard: View {
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .help(L("关闭", "Dismiss"))
+            .help(L(L("关闭", "Close"), "Dismiss"))
         }
         .padding(DS.md)
         .frame(width: 320, alignment: .leading)

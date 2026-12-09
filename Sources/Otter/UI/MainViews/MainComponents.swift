@@ -185,13 +185,14 @@ struct ServiceUnavailableView: View {
                     .foregroundStyle(.secondary)
             }
             .padding(.bottom, 2)
-            Text("\(section)服务未就绪").font(.headline)
-            Text("数据层尚未注入服务。Otter 的指标、菜单栏与 HUD 不受影响；服务就绪后点「重新检测」即可。")
+            Text(L("\(section)服务未就绪", "\(section) Service Not Ready")).font(.headline)
+            Text(L("服务正在初始化，点「重试」重新连接。指标、菜单栏与 HUD 不受影响。",
+                   "The service is still initializing. Press Retry to reconnect. Metrics, the menu bar and the HUD are unaffected."))
                 .font(.footnote)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
                 .frame(maxWidth: 380)
-            Button("重新检测", action: onRetry)
+            Button(L("重试", "Retry"), action: onRetry)
                 .buttonStyle(.borderedProminent)
                 .controlSize(.large)
                 .padding(.top, DS.xs)
@@ -205,14 +206,14 @@ struct ServiceUnavailableView: View {
 struct ConsoleView: View {
     let lines: [String]
     var height: CGFloat = 132
-    var title: String = "执行日志"
+    var title: String = L("执行日志", "Log")
 
     var body: some View {
         VStack(alignment: .leading, spacing: DS.sm) {
             HStack {
                 Text(title).font(.caption.weight(.medium)).foregroundStyle(.secondary)
                 Spacer()
-                Text("\(lines.count) 行")
+                Text(LC(lines.count, "行", "line", "lines"))
                     .font(.caption2)
                     .foregroundStyle(.tertiary)
                     .monospacedDigit()

@@ -8,8 +8,8 @@ enum CleanServiceError: LocalizedError {
 
     var errorDescription: String? {
         switch self {
-        case .busy: return "已有清理任务在运行，请等待完成或先取消"
-        case .cancelled: return "已取消清理"
+        case .busy: return L("已有清理任务在运行，请等待完成或先取消", "A clean task is already running; wait or cancel it first")
+        case .cancelled: return L("已取消清理", "Cleaning cancelled")
         case .failed(let message): return message
         }
     }
@@ -66,7 +66,7 @@ final class NativeCleanService: CleanServicing {
             let whitelist = WhitelistStore.shared
             for spec in specs {
                 if self.isCancelled() { break }
-                self.deliver { onLine("扫描 \(spec.title)…") }
+                self.deliver { onLine(L("扫描 \(spec.title)…", "Scanning \(spec.title)…")) }
                 var items: [CleanItem] = []
                 var total: Int64 = 0
                 for root in spec.roots {
@@ -139,26 +139,28 @@ final class NativeCleanService: CleanServicing {
                 removed += move.moved
                 trashed += move.bytes
                 errors.append(contentsOf: move.errors)
-                lines.append("移入系统废纸篓 \(move.moved) 项（\(Fmt.bytes(Double(move.bytes)))）")
+                lines.append(L("移入系统废纸篓 \(move.moved) 项（\(Fmt.bytes(Double(move.bytes)))）",
+                              "Moved \(move.moved) items to Trash (\(Fmt.bytes(Double(move.bytes))))"))
             }
 
             if !systemPaths.isEmpty && !self.isCancelled() {
-                self.deliver { onProgress(CleanProgress(phase: "请求管理员权限…", line: "")) }
+                self.deliver { onProgress(CleanProgress(phase: L("请求管理员权限…", "Requesting admin rights…"), line: "")) }
                 let privileged = PrivilegedCleaner.remove(paths: systemPaths)
                 freed += privileged.bytes
                 removed += privileged.removed
                 errors.append(contentsOf: privileged.errors)
-                lines.append("系统缓存：删除 \(privileged.removed) 项（\(Fmt.bytes(Double(privileged.bytes)))）")
+                lines.append(L("系统缓存：删除 \(privileged.removed) 项（\(Fmt.bytes(Double(privileged.bytes)))）",
+                              "System caches: deleted \(privileged.removed) items (\(Fmt.bytes(Double(privileged.bytes))))"))
             }
 
             self.end()
             let success = errors.isEmpty
-            let output = (lines + errors.map { "失败：" + $0 }).joined(separator: "\n")
+            let output = (lines + errors.map { L("失败：", "Failed: ") + $0 }).joined(separator: "\n")
             self.deliver {
                 completion(.success(CleanResult(success: success, freedBytes: freed, output: output, trashedBytes: trashed)))
             }
             if !success {
-                self.deliver { onProgress(CleanProgress(phase: "完成（\(errors.count) 项失败）", line: "")) }
+                self.deliver { onProgress(CleanProgress(phase: L("完成（\(errors.count) 项失败）", "Finished (\(errors.count) failed)"), line: "")) }
             }
         }
     }

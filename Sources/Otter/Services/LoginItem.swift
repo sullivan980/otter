@@ -44,12 +44,12 @@ enum LoginItem {
     /// 供设置页 / 引导展示
     static var statusText: String {
         switch status {
-        case .enabled: return "已开启"
-        case .notRegistered: return "未开启"
-        case .requiresApproval: return "等待系统确认"
-        case .notFound: return "系统未找到应用"
-        case .unsupported: return "macOS 13 以下不支持"
-        case .failed: return "状态未知"
+        case .enabled: return L("已开启", "On")
+        case .notRegistered: return L("未开启", "Off")
+        case .requiresApproval: return L("等待系统确认", "Awaiting approval")
+        case .notFound: return L("系统未找到应用", "App not found by the system")
+        case .unsupported: return L("macOS 13 以下不支持", "Requires macOS 13 or later")
+        case .failed: return L("状态未知", "Unknown state")
         }
     }
 
@@ -57,7 +57,7 @@ enum LoginItem {
     static var detailText: String? {
         if let error = lastErrorMessage { return error }
         if status == .requiresApproval {
-            return "需要到「系统设置 › 通用 › 登录项」中允许 Otter"
+            return L("需要到「系统设置 › 通用 › 登录项」中允许 Otter", "Allow Otter in System Settings › General › Login Items")
         }
         return nil
     }
@@ -66,7 +66,7 @@ enum LoginItem {
     @discardableResult
     static func setEnabled(_ on: Bool, informUser: Bool = false) -> Bool {
         guard #available(macOS 13.0, *) else {
-            report("当前系统低于 macOS 13，暂不支持登录自启", informUser: informUser)
+            report(L("当前系统低于 macOS 13，暂不支持登录自启", "Login at startup requires macOS 13 or later"), informUser: informUser)
             return false
         }
 
@@ -78,12 +78,12 @@ enum LoginItem {
                 if service.status != .notRegistered { try service.unregister() }
             }
         } catch {
-            report("登录自启设置失败：\(error.localizedDescription)", informUser: informUser)
+            report(L("登录自启设置失败：\(error.localizedDescription)", "Failed to set launch at login: \(error.localizedDescription)"), informUser: informUser)
             return false
         }
 
         if on, service.status == .requiresApproval {
-            lastErrorMessage = "需要在「系统设置 › 通用 › 登录项」中允许 Otter，自启才会真正生效"
+            lastErrorMessage = L("需要在「系统设置 › 通用 › 登录项」中允许 Otter，自启才会真正生效", "Allow Otter in System Settings › General › Login Items for launch at login to take effect")
         } else {
             lastErrorMessage = nil
         }
@@ -106,11 +106,11 @@ enum LoginItem {
     static func presentFailureAlertIfNeeded() {
         guard let message = lastErrorMessage else { return }
         let alert = NSAlert()
-        alert.messageText = "登录自启没有设置成功"
+        alert.messageText = L("登录自启没有设置成功", "Launch at Login Was Not Set")
         alert.informativeText = message
         alert.alertStyle = .warning
-        alert.addButton(withTitle: "打开系统设置")
-        alert.addButton(withTitle: "知道了")
+        alert.addButton(withTitle: L("打开系统设置", "Open System Settings"))
+        alert.addButton(withTitle: L("知道了", "OK"))
         NSApp.activate(ignoringOtherApps: true)
         if alert.runModal() == .alertFirstButtonReturn {
             openSystemSettings()

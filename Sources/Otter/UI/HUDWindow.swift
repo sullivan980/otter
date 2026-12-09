@@ -41,7 +41,7 @@ final class HUDWindowController {
                           styleMask: [.borderless, .nonactivatingPanel],
                           backing: .buffered,
                           defer: true)
-        p.title = "Otter 面板"
+        p.title = L("Otter 面板", "Otter Panel")
         p.isOpaque = false
         p.backgroundColor = .clear
         p.hasShadow = true

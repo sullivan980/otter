@@ -10,14 +10,15 @@ enum UninstallServiceError: LocalizedError {
     var errorDescription: String? {
         switch self {
         case .appNotFound(let path):
-            return "应用不存在：\(path)"
+            return L("应用不存在：\(path)", "App not found: \(path)")
         case .noAppsFound:
-            return "没有找到可卸载的应用"
+            return L("没有找到可卸载的应用", "No apps found to uninstall")
         case .unsafePath(let path):
-            return "拒绝操作不安全路径：\(path)"
+            return L("拒绝操作不安全路径：\(path)", "Refusing unsafe path: \(path)")
         case .nothingTrashed(let reasons):
-            if reasons.isEmpty { return "没有要移入废纸篓的内容" }
-            return "移入废纸篓失败：\(reasons.prefix(3).joined(separator: "；"))"
+            if reasons.isEmpty { return L("没有要移入废纸篓的内容", "Nothing to move to Trash") }
+            return L("移入废纸篓失败：\(reasons.prefix(3).joined(separator: "；"))",
+                     "Move to Trash failed: \(reasons.prefix(3).joined(separator: "; "))")
         }
     }
 }
@@ -62,7 +63,7 @@ final class UninstallService: UninstallServicing {
         ioQueue.async { [weak self] in
             guard let self = self else { return }
             do {
-                let scan = try self.buildScan(app)
+                let scan = try autoreleasepool { try self.buildScan(app) }
                 self.deliver { completion(.success(scan)) }
             } catch {
                 self.deliver { completion(.failure(error)) }
@@ -92,12 +93,12 @@ final class UninstallService: UninstallServicing {
             var failures: [String] = []
             for item in items {
                 guard self.isSafeTrashPath(item.path) else {
-                    failures.append("拒绝不安全路径：\(item.path)")
+                    failures.append(L("拒绝不安全路径：\(item.path)", "Refusing unsafe path: \(item.path)"))
                     continue
                 }
                 let url = URL(fileURLWithPath: item.path)
                 guard self.fileManager.fileExists(atPath: item.path) else {
-                    failures.append("不存在：\(item.path)")
+                    failures.append(L("不存在：\(item.path)", "Not found: \(item.path)"))
                     continue
                 }
                 do {
@@ -271,10 +272,13 @@ final class UninstallService: UninstallServicing {
         for case let fileURL as URL in enumerator {
             scanned += 1
             if scanned % 256 == 0 && isCancelled() { return total }
-            guard let fileValues = try? fileURL.resourceValues(forKeys: Set(resourceKeys)) else { continue }
-            if fileValues.isSymbolicLink == true { continue }
-            if fileValues.isDirectory == true { continue }
-            total += fileBytes(fileValues)
+            // 逐项释放 Foundation 临时对象，避免整棵目录树的对象攒到队列空闲才回收。
+            autoreleasepool {
+                guard let fileValues = try? fileURL.resourceValues(forKeys: Set(resourceKeys)) else { return }
+                if fileValues.isSymbolicLink == true { return }
+                if fileValues.isDirectory == true { return }
+                total += fileBytes(fileValues)
+            }
         }
         return total
     }

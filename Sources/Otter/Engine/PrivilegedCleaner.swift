@@ -47,7 +47,7 @@ enum PrivilegedCleaner {
             try scriptBody(for: safe).write(toFile: scriptPath, atomically: true, encoding: .utf8)
             try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: scriptPath)
         } catch {
-            return Result(removed: 0, bytes: 0, errors: ["生成授权脚本失败：\(error.localizedDescription)"])
+            return Result(removed: 0, bytes: 0, errors: [L("生成授权脚本失败：\(error.localizedDescription)", "Failed to build authorization script: \(error.localizedDescription)")])
         }
         defer { try? FileManager.default.removeItem(atPath: scriptPath) }
 
@@ -61,13 +61,13 @@ enum PrivilegedCleaner {
             try process.run()
             process.waitUntilExit()
         } catch {
-            return Result(removed: 0, bytes: 0, errors: ["无法请求管理员权限：\(error.localizedDescription)"])
+            return Result(removed: 0, bytes: 0, errors: [L("无法请求管理员权限：\(error.localizedDescription)", "Unable to request admin rights: \(error.localizedDescription)")])
         }
 
         if process.terminationStatus != 0 {
             let errData = errPipe.fileHandleForReading.readDataToEndOfFile()
             let msg = String(data: errData, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            let hint = msg.isEmpty ? "管理员授权被取消或失败" : msg
+            let hint = msg.isEmpty ? L("管理员授权被取消或失败", "Admin authorization was cancelled or failed") : msg
             return Result(removed: 0, bytes: 0, errors: [hint])
         }
 
@@ -76,7 +76,7 @@ enum PrivilegedCleaner {
             result.bytes += sizes[path] ?? 0
         }
         if result.removed == 0 {
-            result.errors.append("系统缓存未删除任何项（可能没有权限或已被清理）")
+            result.errors.append(L("系统缓存未删除任何项（可能没有权限或已被清理）", "No system cache was deleted (missing permission or already clean)"))
         }
         return result
     }

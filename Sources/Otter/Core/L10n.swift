@@ -20,3 +20,9 @@ enum L10n {
 func L(_ zh: String, _ en: String) -> String {
     L10n.isEnglish ? en : zh
 }
+
+/// 计数文案：中文「N 项」，英文按单复数（1 item / 2 items）。
+/// 用于所有「数量 + 单位」的 UI 文案，避免出现 "1 items"。
+func LC(_ n: Int, _ zhUnit: String, _ enSingular: String, _ enPlural: String) -> String {
+    L("\(n) \(zhUnit)", "\(n) " + (n == 1 ? enSingular : enPlural))
+}

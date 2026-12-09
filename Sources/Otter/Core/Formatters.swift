@@ -29,8 +29,8 @@ enum Fmt {
     static func uptime(_ seconds: TimeInterval) -> String {
         let s = Int(max(0, seconds))
         let d = s / 86400, h = (s % 86400) / 3600, m = (s % 3600) / 60
-        if d > 0 { return "\(d)天\(h)小时" }
-        if h > 0 { return "\(h)小时\(m)分" }
-        return "\(m)分钟"
+        if d > 0 { return L("\(d)天\(h)小时", "\(d)d \(h)h") }
+        if h > 0 { return L("\(h)小时\(m)分", "\(h)h \(m)m") }
+        return L("\(m)分钟", "\(m)m")
     }
 }
