@@ -1,41 +1,21 @@
 import AppKit
 import SwiftUI
 
-/// 毛玻璃底（浅色 / 深色都跟随系统）
-struct VisualEffectBackground: NSViewRepresentable {
-    var material: NSVisualEffectView.Material = .popover
-    var blending: NSVisualEffectView.BlendingMode = .behindWindow
-
-    func makeNSView(context: Context) -> NSVisualEffectView {
-        let v = NSVisualEffectView()
-        v.material = material
-        v.blendingMode = blending
-        v.state = .active
-        return v
-    }
-
-    func updateNSView(_ nsView: NSVisualEffectView, context: Context) {
-        nsView.material = material
-        nsView.blendingMode = blending
-    }
-}
-
 /// 轻监控面板（400×500）：仅在打开期间挂载并高频采样，收起即释放。
+/// 外观全部走系统材质与语义色：popover 材质打底、内容面卡片化、深浅色自动适配。
 struct HUDView: View {
     @ObservedObject var state: AppState
     @ObservedObject private var shell = ShellState.shared
-    @ObservedObject private var themeStore = ThemeStore.shared
 
-    private var theme: AppTheme { themeStore.theme }
     private var m: SystemMetrics { state.metrics }
 
     var onAction: ((String?) -> Void)? = nil
 
     var body: some View {
-        VStack(spacing: 8) {
+        VStack(spacing: DS.sm) {
             header
 
-            VStack(spacing: 7) {
+            VStack(spacing: DS.sm) {
                 cpuCard
                 memoryCard
                 diskAndNetRow
@@ -45,90 +25,83 @@ struct HUDView: View {
 
             actions
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 12)
+        .padding(.horizontal, DS.lg)
+        .padding(.vertical, DS.md)
         .frame(width: 400, height: 500)
         .background(panelBackground)
-        .clipShape(RoundedRectangle(cornerRadius: theme.radius, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: theme.radius, style: .continuous)
-                .strokeBorder(theme.panelStroke, lineWidth: 1)
-        )
-        .tint(theme.accent)
-        .preferredColorScheme(theme.isDark ? .dark : .light)
+        .clipShape(DS.shape(DS.cardRadius))
+        .overlay(DS.shape(DS.cardRadius).strokeBorder(DS.stroke, lineWidth: DS.hairline))
     }
 
     // MARK: - 背景 & 顶栏
 
     private var panelBackground: some View {
         ZStack {
-            if theme.usesMaterial {
-                VisualEffectBackground(material: .popover, blending: .behindWindow)
-            }
-            theme.gradient.opacity(theme.usesMaterial ? 0.55 : 1.0)
-            LinearGradient(colors: [theme.accent.opacity(0.10), Color.clear],
-                           startPoint: .topLeading, endPoint: .center)
+            MaterialBackdrop(material: .popover, blending: .behindWindow)
+            // 轻微压暗/提亮，保证卡片与文字在任何壁纸下都可读
+            Color(nsColor: .windowBackgroundColor).opacity(0.22)
         }
     }
 
     private var header: some View {
-        HStack(spacing: 8) {
+        HStack(spacing: DS.sm) {
             Image(systemName: "water.waves")
-                .font(.system(size: 13, weight: .semibold))
+                .font(.system(size: 12, weight: .semibold))
                 .foregroundStyle(.secondary)
             Text(L("系统状态", "System Status"))
                 .font(.system(size: 13, weight: .semibold))
             HStack(spacing: 5) {
                 HUDDot(on: !state.isPaused && m.isReady)
-                Text(state.isPaused ? L("已暂停", "Paused") : (m.isReady ? L("实时监控", "Live") : L("读取中…", "Loading…")))
-                    .font(.system(size: 11))
+                Text(state.isPaused ? L("已暂停", "Paused") : (m.isReady ? L("实时", "Live") : L("读取中…", "Loading…")))
+                    .font(.caption2)
                     .foregroundStyle(.secondary)
             }
+            .padding(.horizontal, 7)
+            .padding(.vertical, 2)
+            .background(DS.fill, in: Capsule())
             Spacer()
             if m.uptime > 0 {
                 Text(Fmt.uptime(m.uptime))
-                    .font(.system(size: 10, design: .monospaced))
+                    .font(.caption2)
+                    .monospacedDigit()
                     .foregroundStyle(.tertiary)
             }
         }
-        .frame(height: 22)
+        .frame(height: 24)
     }
 
     // MARK: - CPU
 
     private var cpuCard: some View {
-        HUDCard(padding: 10) {
-            VStack(alignment: .leading, spacing: 6) {
-                HStack(alignment: .firstTextBaseline) {
-                    Text("CPU")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(.secondary)
+        HUDCard {
+            VStack(alignment: .leading, spacing: DS.sm) {
+                HStack(alignment: .firstTextBaseline, spacing: DS.sm) {
+                    Text("CPU").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
                     if m.coreCount > 0 {
                         Text("\(m.coreCount) " + L("核", "cores"))
-                            .font(.system(size: 10))
+                            .font(.caption2)
                             .foregroundStyle(.tertiary)
                     }
                     Spacer()
-                    Text(m.isReady ? Fmt.percent(m.cpuPercent) : "--")
-                        .font(.system(size: 16, weight: .semibold, design: .monospaced))
-                        .foregroundStyle(loadColor(m.cpuPercent))
+                    HUDValue(text: m.isReady ? Fmt.percent(m.cpuPercent) : "--",
+                             size: 20, tint: loadColor(m.cpuPercent))
                 }
-                HUDSparkline(values: shell.historyValues(.cpu, count: 30).map { min(max($0 / 100, 0), 1) }, tint: theme.accent)
-                    .frame(height: 36)
+                HUDSparkline(values: shell.historyValues(.cpu, count: 30).map { min(max($0 / 100, 0), 1) },
+                             tint: Color.accentColor)
+                    .frame(height: 32)
                 if !m.cpuCores.isEmpty {
-                    HStack(spacing: 3) {
+                    HStack(alignment: .bottom, spacing: 3) {
                         ForEach(Array(m.cpuCores.prefix(16).enumerated()), id: \.offset) { _, load in
-                            GeometryReader { geo in
-                                VStack(spacing: 0) {
-                                    Spacer(minLength: 0)
-                                    RoundedRectangle(cornerRadius: 1.5)
-                                        .fill(theme.accent.opacity(0.75))
-                                        .frame(height: max(2, geo.size.height * CGFloat(min(max(load, 0), 100) / 100)))
-                                }
+                            ZStack(alignment: .bottom) {
+                                Capsule().fill(DS.track)
+                                Capsule()
+                                    .fill(Color.accentColor.opacity(0.9))
+                                    .frame(height: max(2, 14 * CGFloat(min(max(load, 0), 100) / 100)))
                             }
+                            .frame(width: 6, height: 14)
                         }
+                        Spacer(minLength: 0)
                     }
-                    .frame(height: 16)
                 }
             }
         }
@@ -137,24 +110,23 @@ struct HUDView: View {
     // MARK: - 内存
 
     private var memoryCard: some View {
-        HUDCard(padding: 10) {
+        HUDCard {
             VStack(alignment: .leading, spacing: 6) {
-                HStack(alignment: .firstTextBaseline) {
-                    Text(L("内存", "Memory"))
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(.secondary)
+                HStack(alignment: .firstTextBaseline, spacing: DS.sm) {
+                    Text(L("内存", "Memory")).font(.caption.weight(.semibold)).foregroundStyle(.secondary)
                     if m.memTotalBytes > 0 {
                         Text("\(Fmt.bytes(Double(m.memUsedBytes))) / \(Fmt.bytes(Double(m.memTotalBytes)))")
-                            .font(.system(size: 10, design: .monospaced))
+                            .font(.caption2)
+                            .monospacedDigit()
                             .foregroundStyle(.tertiary)
                     }
                     Spacer()
-                    Text(m.isReady ? Fmt.percent(m.memUsedPercent) : "--")
-                        .font(.system(size: 16, weight: .semibold, design: .monospaced))
-                        .foregroundStyle(loadColor(m.memUsedPercent))
+                    HUDValue(text: m.isReady ? Fmt.percent(m.memUsedPercent) : "--",
+                             size: 20, tint: loadColor(m.memUsedPercent))
                 }
-                HUDSparkline(values: shell.historyValues(.mem, count: 30).map { min(max($0 / 100, 0), 1) }, tint: .blue)
-                    .frame(height: 32)
+                HUDSparkline(values: shell.historyValues(.mem, count: 30).map { min(max($0 / 100, 0), 1) },
+                             tint: Color(nsColor: .systemBlue))
+                    .frame(height: 28)
             }
         }
     }
@@ -162,87 +134,100 @@ struct HUDView: View {
     // MARK: - 磁盘 + 网络
 
     private var diskAndNetRow: some View {
-        HStack(spacing: 8) {
-            HUDCard(padding: 10) {
-                VStack(alignment: .leading, spacing: 5) {
-                    HStack {
-                        Text(L("磁盘", "Disk"))
-                            .font(.system(size: 10.5, weight: .semibold))
-                            .foregroundStyle(.secondary)
+        HStack(spacing: DS.sm) {
+            HUDCard {
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(alignment: .firstTextBaseline) {
+                        Text(L("磁盘", "Disk")).font(.caption.weight(.semibold)).foregroundStyle(.secondary)
                         Spacer()
-                        Text(m.isReady ? Fmt.percent(m.diskUsedPercent) : "--")
-                            .font(.system(size: 12, weight: .semibold, design: .monospaced))
+                        HUDValue(text: m.isReady ? Fmt.percent(m.diskUsedPercent) : "--",
+                                 size: 13,
+                                 tint: m.diskUsedPercent >= 85 ? Color(nsColor: .systemRed) : .primary)
                     }
-                    ProgressView(value: min(max(m.diskUsedPercent / 100, 0), 1))
-                        .tint(m.diskUsedPercent >= 85 ? .red : .teal)
+                    HUDBar(fraction: m.diskUsedPercent / 100,
+                           tint: m.diskUsedPercent >= 85 ? Color(nsColor: .systemRed) : Color.accentColor)
                     if m.diskTotalBytes > 0 {
                         let free = max(0, m.diskTotalBytes - m.diskUsedBytes)
-                        Text(L("可用", "Free") + " \(Fmt.bytes(Double(free)))")
+                        Text(L("可用", "Free") + " " + Fmt.bytes(Double(free)))
                             .font(.system(size: 9.5, design: .monospaced))
                             .foregroundStyle(.tertiary)
                     }
                 }
             }
 
-            HUDCard(padding: 10) {
-                VStack(alignment: .leading, spacing: 5) {
-                    Text(L("网络", "Network"))
-                        .font(.system(size: 10.5, weight: .semibold))
-                        .foregroundStyle(.secondary)
-                    HStack(spacing: 4) {
-                        Image(systemName: "arrow.down").font(.system(size: 9, weight: .bold)).foregroundStyle(.cyan)
-                        Text(Fmt.rate(m.downBytesPerSec))
-                            .font(.system(size: 11, design: .monospaced))
-                    }
-                    HStack(spacing: 4) {
-                        Image(systemName: "arrow.up").font(.system(size: 9, weight: .bold)).foregroundStyle(.purple)
-                        Text(Fmt.rate(m.upBytesPerSec))
-                            .font(.system(size: 11, design: .monospaced))
-                    }
+            HUDCard {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(L("网络", "Network")).font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                    netRow(icon: "arrow.down", value: Fmt.rate(m.downBytesPerSec))
+                    netRow(icon: "arrow.up", value: Fmt.rate(m.upBytesPerSec))
                 }
             }
+        }
+    }
+
+    private func netRow(icon: String, value: String) -> some View {
+        HStack(spacing: DS.xs) {
+            Image(systemName: icon)
+                .font(.system(size: 8.5, weight: .bold))
+                .foregroundStyle(.secondary)
+                .frame(width: 10)
+            HUDValue(text: value, size: 12)
+            Spacer(minLength: 0)
         }
     }
 
     // MARK: - TOP 进程
 
     private var processesCard: some View {
-        HUDCard(padding: 10) {
-            VStack(alignment: .leading, spacing: 4) {
+        HUDCard {
+            VStack(alignment: .leading, spacing: 2) {
                 HStack {
                     Text(L("TOP 进程", "Top Processes"))
-                        .font(.system(size: 10.5, weight: .semibold))
+                        .font(.caption.weight(.semibold))
                         .foregroundStyle(.secondary)
                     Spacer()
                     Text(L("右键可退出", "Right-click to quit"))
                         .font(.system(size: 9))
                         .foregroundStyle(.tertiary)
                 }
+                .padding(.bottom, 2)
+
+                HStack(spacing: 6) {
+                    Text("#").frame(width: 12, alignment: .leading)
+                    Text(L("进程", "Process")).frame(maxWidth: .infinity, alignment: .leading)
+                    Text("CPU").frame(width: 42, alignment: .trailing)
+                    Text(L("内存", "Memory")).frame(width: 58, alignment: .trailing)
+                }
+                .font(.system(size: 9))
+                .foregroundStyle(.tertiary)
+
                 if m.topProcesses.isEmpty {
                     Text(L("采集中…", "Sampling…"))
-                        .font(.system(size: 10))
+                        .font(.caption2)
                         .foregroundStyle(.tertiary)
-                        .frame(maxWidth: .infinity, minHeight: 42, alignment: .center)
+                        .frame(maxWidth: .infinity, minHeight: 48, alignment: .center)
                 } else {
                     ForEach(Array(m.topProcesses.prefix(3).enumerated()), id: \.element.id) { idx, p in
                         HStack(spacing: 6) {
                             Text("\(idx + 1)")
-                                .font(.system(size: 9, weight: .semibold, design: .monospaced))
+                                .font(.system(size: 9, weight: .medium, design: .monospaced))
                                 .foregroundStyle(.tertiary)
-                                .frame(width: 10, alignment: .leading)
+                                .frame(width: 12, alignment: .leading)
                             Text(p.name)
-                                .font(.system(size: 11))
+                                .font(.system(size: 11.5))
                                 .lineLimit(1)
-                                .truncationMode(.middle)
-                            Spacer(minLength: 6)
+                                .truncationMode(.tail)
+                            Spacer(minLength: 4)
                             Text(Fmt.percent(p.cpuPercent))
-                                .font(.system(size: 10, design: .monospaced))
+                                .font(.system(size: 10.5, design: .monospaced))
                                 .foregroundStyle(.secondary)
+                                .frame(width: 42, alignment: .trailing)
                             Text(Fmt.bytes(Double(p.memBytes)))
                                 .font(.system(size: 9.5, design: .monospaced))
                                 .foregroundStyle(.tertiary)
-                                .frame(width: 54, alignment: .trailing)
+                                .frame(width: 58, alignment: .trailing)
                         }
+                        .frame(height: 18)
                         .contentShape(Rectangle())
                         .contextMenu {
                             Button("退出「\(p.name)」") { confirmKill(p, force: false) }
@@ -254,36 +239,34 @@ struct HUDView: View {
         }
     }
 
-    // MARK: - 底部快捷入口
+    // MARK: - 底部快捷入口（系统标准按钮态：hover / press 由系统提供）
 
     private var actions: some View {
-        HStack(spacing: 8) {
+        HStack(spacing: DS.sm) {
             actionButton(L("清理垃圾", "Clean"), icon: "sparkles", primary: true) { onAction?("clean") }
             actionButton(L("磁盘分析", "Disk"), icon: "internaldrive", primary: false) { onAction?("disk") }
             actionButton(L("设置", "Settings"), icon: "gearshape", primary: false) { onAction?("settings") }
         }
     }
 
+    @ViewBuilder
     private func actionButton(_ title: String, icon: String, primary: Bool, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            HStack(spacing: 5) {
-                Image(systemName: icon).font(.system(size: 11, weight: .medium))
-                Text(title).font(.system(size: 11.5, weight: .medium))
-            }
-            .frame(maxWidth: .infinity)
-            .padding(.vertical, 7)
-            .background(
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .fill(primary ? theme.accent : Color.primary.opacity(0.07))
-            )
-            .foregroundStyle(primary ? Color.white : Color.primary)
+        let button = Button(action: action) {
+            Label(title, systemImage: icon)
+                .font(.system(size: 12, weight: .medium))
+                .frame(maxWidth: .infinity)
         }
-        .buttonStyle(.plain)
+        .controlSize(.large)
+        if primary {
+            button.buttonStyle(.borderedProminent)
+        } else {
+            button.buttonStyle(.bordered)
+        }
     }
 
     private func loadColor(_ pct: Double) -> Color {
-        if pct >= 85 { return .red }
-        if pct >= 60 { return .orange }
+        if pct >= 85 { return Color(nsColor: .systemRed) }
+        if pct >= 60 { return Color(nsColor: .systemOrange) }
         return .primary
     }
 

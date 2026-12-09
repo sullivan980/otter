@@ -283,62 +283,82 @@ enum MenuBarGlyph {
     }
 }
 
-// MARK: - HUD 通用组件（深浅色自适应：全部用 Color.primary 叠加，不写死白/黑）
+// MARK: - HUD 通用组件（全部用语义色/材质，深浅色外观自动适配）
 
-/// 卡片容器：半透明底 + 细描边
+/// 卡片容器：系统内容面 + 1px 描边，无阴影。
 struct HUDCard<Content: View>: View {
-    var padding: CGFloat = 12
+    var padding: CGFloat = DS.md
     @ViewBuilder var content: () -> Content
-
-    private var theme: AppTheme { ThemeStore.shared.theme }
-
-    private var radius: CGFloat {
-        max(6, theme.radius - 4)
-    }
 
     var body: some View {
         content()
             .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(padding)
-            .background(
-                RoundedRectangle(cornerRadius: radius, style: .continuous)
-                    .fill(theme.panel)
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: radius, style: .continuous)
-                    .strokeBorder(theme.panelStroke, lineWidth: 1)
-            )
+            .cardSurface(padding: padding)
     }
 }
 
-/// 迷你火花线（输入已归一化到 0...1）
+/// 大数值 + 小单位：数值主导、单位弱化，等宽数字防跳动。
+struct HUDValue: View {
+    let text: String
+    var size: CGFloat = 20
+    var tint: Color = .primary
+
+    var body: some View {
+        let parts = Self.split(text)
+        HStack(alignment: .firstTextBaseline, spacing: 1) {
+            Text(parts.0)
+                .font(.system(size: size, weight: .semibold))
+                .monospacedDigit()
+                .foregroundStyle(tint)
+            if !parts.1.isEmpty {
+                Text(parts.1)
+                    .font(.system(size: max(9, size * 0.5), weight: .medium))
+                    .foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    /// "1.2M/s" → ("1.2", "M/s")；"37%" → ("37", "%")；"--" → ("--", "")
+    static func split(_ raw: String) -> (String, String) {
+        let body = raw.trimmingCharacters(in: .whitespaces)
+        var number = ""
+        for ch in body {
+            if ch.isNumber || ch == "." || ch == "-" { number.append(ch) } else { break }
+        }
+        guard !number.isEmpty else { return (body, "") }
+        let unit = String(body.dropFirst(number.count))
+        return (number, unit)
+    }
+}
+
+/// 迷你火花线（输入已归一化到 0...1）。
 struct HUDSparkline: View {
     var values: [Double]
     var tint: Color
-    var lineWidth: CGFloat = 1.6
+    var lineWidth: CGFloat = 1.5
     var filled: Bool = true
 
     var body: some View {
         GeometryReader { geo in
             let pts = points(in: geo.size)
             ZStack {
+                // 基线：给平缓曲线一个参照
+                Path { p in
+                    p.move(to: CGPoint(x: 0, y: geo.size.height - 0.5))
+                    p.addLine(to: CGPoint(x: geo.size.width, y: geo.size.height - 0.5))
+                }
+                .stroke(DS.track, lineWidth: 1)
                 if pts.count >= 2 {
                     if filled {
                         areaPath(pts, size: geo.size)
                             .fill(
-                                LinearGradient(colors: [tint.opacity(0.30), tint.opacity(0.02)],
+                                LinearGradient(colors: [tint.opacity(0.24), tint.opacity(0.01)],
                                                startPoint: .top, endPoint: .bottom)
                             )
                     }
                     Path { p in p.addLines(pts) }
-                        .stroke(tint.opacity(0.92),
+                        .stroke(tint.opacity(0.95),
                                 style: StrokeStyle(lineWidth: lineWidth, lineCap: .round, lineJoin: .round))
-                } else {
-                    Path { p in
-                        p.move(to: CGPoint(x: 0, y: geo.size.height / 2))
-                        p.addLine(to: CGPoint(x: geo.size.width, y: geo.size.height / 2))
-                    }
-                    .stroke(tint.opacity(0.18), lineWidth: 1)
                 }
             }
         }
@@ -365,80 +385,16 @@ struct HUDSparkline: View {
     }
 }
 
-/// 面积曲线（纵向堆叠布局的 CPU / 内存 / 网络波动）
-struct HUDAreaChart: View {
-    var values: [Double]      // 已归一化 0...1
-    var tint: Color
-    var lineWidth: CGFloat = 1.4
-
-    var body: some View {
-        GeometryReader { geo in
-            let pts = points(in: geo.size)
-            ZStack {
-                if pts.count >= 2 {
-                    Path { p in
-                        p.move(to: CGPoint(x: pts[0].x, y: geo.size.height))
-                        p.addLines(pts)
-                        p.addLine(to: CGPoint(x: pts[pts.count - 1].x, y: geo.size.height))
-                        p.closeSubpath()
-                    }
-                    .fill(LinearGradient(colors: [tint.opacity(0.26), tint.opacity(0.02)],
-                                         startPoint: .top, endPoint: .bottom))
-                    Path { p in p.addLines(pts) }
-                        .stroke(tint.opacity(0.95),
-                                style: StrokeStyle(lineWidth: lineWidth, lineCap: .round, lineJoin: .round))
-                } else {
-                    Path { p in
-                        p.move(to: CGPoint(x: 0, y: geo.size.height / 2))
-                        p.addLine(to: CGPoint(x: geo.size.width, y: geo.size.height / 2))
-                    }
-                    .stroke(tint.opacity(0.16), lineWidth: 1)
-                }
-            }
-        }
-    }
-
-    private func points(in size: CGSize) -> [CGPoint] {
-        guard values.count >= 2, size.width > 0, size.height > 0 else { return [] }
-        let inset: CGFloat = 1
-        let h = max(1, size.height - inset * 2)
-        return values.enumerated().map { i, v in
-            let x = CGFloat(i) / CGFloat(values.count - 1) * (size.width - inset * 2) + inset
-            let y = size.height - inset - CGFloat(min(max(v, 0), 1)) * h
-            return CGPoint(x: x, y: y)
-        }
-    }
-}
-
-/// 环形进度（插件 manifest 的 ring 样式）
-struct HUDRing: View {
-    var fraction: Double
-    var tint: Color
-    var size: CGFloat = 46
-    var lineWidth: CGFloat = 5
-
-    var body: some View {
-        ZStack {
-            Circle().stroke(tint.opacity(0.16), lineWidth: lineWidth)
-            Circle()
-                .trim(from: 0, to: min(max(fraction, 0), 1))
-                .stroke(tint, style: StrokeStyle(lineWidth: lineWidth, lineCap: .round))
-                .rotationEffect(.degrees(-90))
-        }
-        .frame(width: size, height: size)
-    }
-}
-
-/// 细进度条
+/// 细进度条（轨道 + 填充，固定 5pt 高）。
 struct HUDBar: View {
     var fraction: Double
     var tint: Color
-    var height: CGFloat = 4
+    var height: CGFloat = 5
 
     var body: some View {
         GeometryReader { geo in
             ZStack(alignment: .leading) {
-                Capsule().fill(Color.primary.opacity(0.10))
+                Capsule().fill(DS.track)
                 Capsule()
                     .fill(tint)
                     .frame(width: max(0, min(1, fraction)) * geo.size.width)
@@ -448,44 +404,13 @@ struct HUDBar: View {
     }
 }
 
-/// 加载占位块
-struct HUDSkeleton: View {
-    var width: CGFloat? = nil
-    var height: CGFloat = 11
-    var body: some View {
-        RoundedRectangle(cornerRadius: 4, style: .continuous)
-            .fill(Color.primary.opacity(0.09))
-            .frame(width: width, height: height)
-    }
-}
-
-/// 小节标题
-struct HUDSectionTitle: View {
-    var text: String
-    var trailing: String? = nil
-
-    var body: some View {
-        HStack(spacing: 6) {
-            Text(text)
-                .font(.system(size: 11, weight: .medium))
-                .foregroundStyle(.secondary)
-            Spacer()
-            if let trailing = trailing {
-                Text(trailing)
-                    .font(.system(size: 10))
-                    .foregroundStyle(.tertiary)
-            }
-        }
-    }
-}
-
-/// 实时/暂停状态点
+/// 实时/暂停状态点。
 struct HUDDot: View {
     var on: Bool
+
     var body: some View {
         Circle()
-            .fill(on ? Color(nsColor: .systemGreen) : Color.primary.opacity(0.25))
+            .fill(on ? Color(nsColor: .systemGreen) : Color.secondary.opacity(0.5))
             .frame(width: 6, height: 6)
     }
 }
-// @otter-end
