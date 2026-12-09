@@ -71,10 +71,20 @@ final class UninstallService: UninstallServicing {
     }
 
     func trash(_ items: [LeftoverItem], completion: @escaping (Result<Int, Error>) -> Void) {
+        trashDetailed(items) { result in
+            switch result {
+            case .success(let report): completion(.success(report.moved))
+            case .failure(let error): completion(.failure(error))
+            }
+        }
+    }
+
+    /// ≥1 项成功即 success，并把逐项失败原因一并带回（UI 据此显示部分失败横幅）。
+    func trashDetailed(_ items: [LeftoverItem], completion: @escaping (Result<TrashReport, Error>) -> Void) {
         ioQueue.async { [weak self] in
             guard let self = self else { return }
             guard !items.isEmpty else {
-                self.deliver { completion(.success(0)) }
+                self.deliver { completion(.success(TrashReport(moved: 0, failures: []))) }
                 return
             }
 
@@ -105,7 +115,7 @@ final class UninstallService: UninstallServicing {
             if trashed == 0 {
                 self.deliver { completion(.failure(UninstallServiceError.nothingTrashed(failures))) }
             } else {
-                self.deliver { completion(.success(trashed)) }
+                self.deliver { completion(.success(TrashReport(moved: trashed, failures: failures))) }
             }
         }
     }

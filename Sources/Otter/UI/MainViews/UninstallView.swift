@@ -48,6 +48,11 @@ final class UninstallViewModel: ObservableObject {
     @Published private(set) var isTrashing = false
     @Published private(set) var errorText: String?
     @Published private(set) var noticeText: String?
+    /// 最近一次卸载的逐项结果：仅在「部分失败」时保留，用于 warning 横幅与原因展开。
+    @Published private(set) var trashReport: TrashReport?
+    @Published var showTrashFailures = false
+    /// 确认弹窗内的「应用正在运行」警示（点开确认时按 bundleId 现查，不常驻轮询）。
+    @Published private(set) var runningAppWarning: String?
 
     // MARK: 图标（离开分区即释放）
 
@@ -90,6 +95,9 @@ final class UninstallViewModel: ObservableObject {
         scans = [:]
         errorText = nil
         noticeText = nil
+        trashReport = nil
+        showTrashFailures = false
+        runningAppWarning = nil
         autoSelectPending = false
     }
 
@@ -255,6 +263,9 @@ final class UninstallViewModel: ObservableObject {
         expandedKinds = []
         errorText = nil
         noticeText = nil
+        trashReport = nil
+        showTrashFailures = false
+        runningAppWarning = nil
         guard let service = Services.shared.uninstall else {
             errorText = "卸载服务未就绪。"
             return
@@ -365,53 +376,102 @@ final class UninstallViewModel: ObservableObject {
         isTrashing = true
         errorText = nil
         noticeText = nil
+        trashReport = nil
+        showTrashFailures = false
         let bytes = items.reduce(Int64(0)) { $0 + $1.bytes }
-        service.trash(items) { [weak self] result in
+        service.trashDetailed(items) { [weak self] result in
             DispatchQueue.main.async {
                 guard let self = self else { return }
                 self.isTrashing = false
                 switch result {
-                case .success(let count):
-                    let moved = count > 0 ? count : items.count
+                case .success(let report):
+                    let moved = report.moved
+                    let failures = report.failures
                     let appGone = !FileManager.default.fileExists(atPath: app.path)
                     if appGone {
                         self.apps.removeAll { $0.id == app.id }
                         self.sizes[app.id] = nil
                         self.scans[app.id] = nil
                         self.clearSelection()
-                        self.noticeText = L("已将「\(app.name)」及 \(moved) 项残留移入废纸篓，可从废纸篓还原。",
-                                            "Moved \(app.name) and \(moved) leftover items to Trash. Restorable.")
-                        OperationResultCenter.shared.post(kind: .success, title: "卸载完成",
-                                                          message: "\(app.name)：已将 \(moved) 项移入废纸篓，可从废纸篓还原")
+                        if failures.isEmpty {
+                            self.noticeText = L("已将「\(app.name)」及 \(moved) 项残留移入废纸篓，可从废纸篓还原。",
+                                                "Moved \(app.name) and \(moved) leftover items to Trash. Restorable.")
+                        } else {
+                            // 有失败时只留 warning 横幅，避免绿色成功横幅与橙色失败横幅同时出现。
+                            self.trashReport = report
+                        }
                         CleanHistoryStore.shared.add(kind: "uninstall", freedBytes: 0,
                                                      trashedBytes: bytes, items: moved,
                                                      note: app.name)
-                        if Prefs.shared.notificationsEnabled {
-                            Notifications.shared.postUninstallFinished(app: app.name, bytes: bytes)
+                        if failures.isEmpty {
+                            OperationResultCenter.shared.post(kind: .success, title: "卸载完成",
+                                                              message: "\(app.name)：已将 \(moved) 项移入废纸篓，可从废纸篓还原")
+                            if Prefs.shared.notificationsEnabled {
+                                Notifications.shared.postUninstallFinished(app: app.name, bytes: bytes)
+                            }
+                        } else {
+                            OperationResultCenter.shared.post(kind: .warning, title: "卸载完成（部分失败）",
+                                                              message: "\(app.name)：已移入 \(moved) 项，\(failures.count) 项失败")
+                            if Prefs.shared.notificationsEnabled {
+                                Notifications.shared.postUninstallFailed(app: app.name,
+                                                                         reason: "\(failures.count) 项未能移入废纸篓")
+                            }
                         }
                     } else {
-                        self.errorText = L("已移入 \(moved) 项，但应用本体未能移动（可能没有权限或正在运行）。",
-                                           "Moved \(moved) items, but the app itself could not be moved (permission or still running).")
                         self.scans[app.id] = nil
                         self.select(app)
+                        // select() 会清空 errorText，逐项失败与本体失败都要在重扫后仍然可见。
+                        self.errorText = L("已移入 \(moved) 项，但应用本体未能移动（可能没有权限或正在运行）。",
+                                           "Moved \(moved) items, but the app itself could not be moved (permission or still running).")
+                        if !failures.isEmpty { self.trashReport = report }
                     }
                 case .failure(let error):
                     self.errorText = "卸载失败：\(error.localizedDescription)"
+                    OperationResultCenter.shared.post(kind: .error, title: "卸载失败",
+                                                      message: error.localizedDescription)
                     if Prefs.shared.notificationsEnabled {
                         Notifications.shared.postUninstallFailed(app: app.name,
                                                                  reason: "卸载失败：\(error.localizedDescription)")
-                        OperationResultCenter.shared.post(kind: .error, title: "卸载失败",
-                                                          message: error.localizedDescription)
                     }
                 }
             }
         }
     }
 
+    /// 点开确认弹窗前刷新「应用正在运行」警示：按 bundleId 查系统运行中的应用。
+    func prepareTrashConfirmation() {
+        runningAppWarning = nil
+        guard let app = selectedApp, let bundleId = app.bundleId, !bundleId.isEmpty else { return }
+        let running = NSWorkspace.shared.runningApplications.contains { $0.bundleIdentifier == bundleId }
+        if running {
+            runningAppWarning = L("「\(app.name)」正在运行，建议先退出再卸载。",
+                                  "\(app.name) is running. It is recommended to quit it first.")
+        }
+    }
+
     var confirmMessage: String {
         guard let app = selectedApp else { return "" }
-        return L("确定移除「\(app.name)」的 \(selectedIds.count) 项文件吗？\n\n合计 \(Fmt.bytes(Double(selectedBytes())))，将移入系统废纸篓（可还原）。",
-                 "Remove \(selectedIds.count) items of \(app.name)?\n\n\(Fmt.bytes(Double(selectedBytes()))) will move to Trash and can be restored.")
+        let items = currentScan?.leftovers.filter { selectedIds.contains($0.id) } ?? []
+        let hasAppBundle = items.contains { $0.kind == "app" }
+        let leftoverCount = items.filter { $0.kind != "app" }.count
+        let total = Fmt.bytes(Double(items.reduce(Int64(0)) { $0 + $1.bytes }))
+        var text: String
+        if hasAppBundle {
+            if leftoverCount > 0 {
+                text = L("将把「\(app.name)」本体及 \(leftoverCount) 项关联文件（共 \(total)）移入系统废纸篓，可在废纸篓还原。",
+                         "Move \(app.name) and \(leftoverCount) related items (\(total)) to Trash. Restorable from Trash.")
+            } else {
+                text = L("将把「\(app.name)」本体（共 \(total)）移入系统废纸篓，可在废纸篓还原。",
+                         "Move \(app.name) (\(total)) to Trash. Restorable from Trash.")
+            }
+        } else {
+            text = L("将把 \(leftoverCount) 项关联文件（共 \(total)）移入系统废纸篓，可在废纸篓还原。",
+                     "Move \(leftoverCount) related items (\(total)) to Trash. Restorable from Trash.")
+        }
+        if let warning = runningAppWarning {
+            text += "\n\n" + warning
+        }
+        return text
     }
 
     // MARK: 分类展示元数据
@@ -502,6 +562,7 @@ struct UninstallView: View {
                     .padding(.horizontal, DS.pageInset)
                     .padding(.bottom, DS.md)
             }
+            trashFailureBanner
             if model.isLoadingApps && model.apps.isEmpty {
                 loadingApps
             } else if model.hasLoadedApps && model.apps.isEmpty {
@@ -525,6 +586,43 @@ struct UninstallView: View {
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
             }
+        }
+    }
+
+    /// 部分失败横幅：≥1 项成功但仍有失败时显示，可展开逐项原因。
+    @ViewBuilder
+    private var trashFailureBanner: some View {
+        if let report = model.trashReport, !report.failures.isEmpty {
+            VStack(alignment: .leading, spacing: DS.sm) {
+                StatusBanner(kind: .warning,
+                             title: L("已移入 \(report.moved) 项，\(report.failures.count) 项失败",
+                                      "Moved \(report.moved), \(report.failures.count) failed"),
+                             message: model.showTrashFailures
+                                ? nil
+                                : L("未移入的项目仍在原处；展开可查看每项失败原因。",
+                                    "Failed items stay where they were. Expand to see why."),
+                             actionTitle: model.showTrashFailures
+                                ? L("收起原因", "Hide reasons")
+                                : L("展开原因", "Show reasons")) {
+                    model.showTrashFailures.toggle()
+                }
+                if model.showTrashFailures {
+                    VStack(alignment: .leading, spacing: DS.xs) {
+                        ForEach(report.failures, id: \.self) { reason in
+                            Text(reason)
+                                .font(.system(size: 10.5, design: .monospaced))
+                                .foregroundStyle(.secondary)
+                                .textSelection(.enabled)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                    .padding(DS.md)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(DS.fill, in: DS.shape(DS.rowRadius))
+                }
+            }
+            .padding(.horizontal, DS.pageInset)
+            .padding(.bottom, DS.md)
         }
     }
 
@@ -917,7 +1015,10 @@ struct UninstallView: View {
             }
             .buttonStyle(.bordered)
             .controlSize(.small)
-            Button(L("移入废纸篓…", "Move to Trash…")) { ui.confirmTrash = true }
+            Button(L("移入废纸篓…", "Move to Trash…")) {
+                model.prepareTrashConfirmation()
+                ui.confirmTrash = true
+            }
                 .buttonStyle(.borderedProminent)
                 .tint(Color(nsColor: .systemRed))
                 .disabled(model.selectedIds.isEmpty || model.isTrashing || model.isScanning)
