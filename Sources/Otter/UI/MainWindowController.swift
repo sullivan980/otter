@@ -80,5 +80,10 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     func windowWillClose(_ notification: Notification) {
         window?.contentView = nil
         onClose?()
+        // 关窗后把 malloc 空闲页归还系统：SwiftUI/AppKit 的一次性窗口缓存与图标解码会留下
+        // 已释放但仍驻留的空闲页（实测 vmmap 23.4MB→21.9MB），不调用这个 API 会长期停在高位。
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
+            malloc_zone_pressure_relief(nil, 0)
+        }
     }
 }

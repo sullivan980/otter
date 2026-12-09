@@ -16,6 +16,10 @@ final class StatusBarController: NSObject {
     private var lastSignature = ""
     private var cachedWidthKey = ""
     private var cachedWidth: CGFloat = 0
+    /// 上次真正重绘菜单栏的时间（CACurrentMediaTime）。空闲采样每 5s 一次，但每次改标题
+    /// 都会让 AppKit 重新抓取状态栏按钮位图（实测单次 20–30ms CPU），因此菜单栏最多每 10s 重绘一次。
+    private var lastRenderedAt: CFTimeInterval = 0
+    private static let redrawInterval: CFTimeInterval = 10.0
 
     init(state: AppState, hud: HUDWindowController) {
         self.state = state
@@ -29,7 +33,7 @@ final class StatusBarController: NSObject {
         button.target = self
         button.action = #selector(onClick)
         button.sendAction(on: [.leftMouseUp, .rightMouseUp])
-        button.toolTip = "Otter · 系统状态"
+        button.toolTip = L("Otter · 系统状态", "Otter · System Status")
 
         // 趋势历史：每次采样喂给 ShellState（HUD 火花线也读它）
         state.$metrics
@@ -127,7 +131,8 @@ final class StatusBarController: NSObject {
     @objc private func openAbout() {
         let v = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? ""
         let credits = NSAttributedString(
-            string: "海獭图标：马蒂斯剪纸风格（Otter 原创绘制）\n原生清理引擎\n本地运行 · 无网络请求",
+            string: L("海獭图标：马蒂斯剪纸风格（Otter 原创绘制）\n原生清理引擎\n本地运行 · 无网络请求",
+                      "Otter icon: original paper-cut artwork\nNative cleaning engine\nRuns locally · no network requests"),
             attributes: [
                 .font: NSFont.systemFont(ofSize: 11),
                 .foregroundColor: NSColor.secondaryLabelColor
@@ -145,6 +150,9 @@ final class StatusBarController: NSObject {
     /// force=false 时按「指标时间戳 + 外观 + 偏好 + 暂停」签名去重，避免每秒重绘
     func refresh(force: Bool = false) {
         guard let button = item.button else { return }
+        let now = CACurrentMediaTime()
+        if !force && now - lastRenderedAt < Self.redrawInterval { return }
+        lastRenderedAt = now
         let m = state.metrics
         let preset = MenuBarPreset.current()
         let appearance = NSApp.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) ?? .aqua
@@ -406,12 +414,12 @@ final class StatusBarController: NSObject {
     // MARK: - tooltip
 
     private func tooltip(_ m: SystemMetrics) -> String {
-        let head = state.isPaused ? "采集已暂停 · " : ""
-        guard m.isReady else { return head + "Otter · 正在读取系统指标…" }
+        let head = state.isPaused ? L("采集已暂停 · ", "Sampling paused · ") : ""
+        guard m.isReady else { return head + L("Otter · 正在读取系统指标…", "Otter · Reading system metrics…") }
         let parts = MetricKind.allCases.map { "\($0.title) \($0.display(m))" }
         var detail = parts.joined(separator: " · ")
-        detail += " · 已开机 \(Fmt.uptime(m.uptime))"
-        if m.coreCount > 0 { detail += " · \(m.coreCount) 核" }
+        detail += " · " + L("已开机 \(Fmt.uptime(m.uptime))", "up \(Fmt.uptime(m.uptime))")
+        if m.coreCount > 0 { detail += " · " + L("\(m.coreCount) 核", "\(m.coreCount) cores") }
         return head + detail
     }
 }
