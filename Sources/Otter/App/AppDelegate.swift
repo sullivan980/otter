@@ -7,12 +7,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var hud: HUDWindowController!
     private var mainWindow: MainWindowController?
 
+    /// 冷启动深链：`application(_:open:)` 可能先于 `applicationDidFinishLaunching` 被调用，
+    /// 此时 state 尚未装配，先把分区暂存，等 didFinishLaunching 装配完成后消费。
+    private var pendingSection: String?
+
     func application(_ application: NSApplication, open urls: [URL]) {
         for url in urls {
             guard let section = OtterURLRouter.section(for: url) else { continue }
+            guard let state = state else {
+                pendingSection = section
+                continue
+            }
             state.openMainSection?(section)
             state.openMainWindow?()
         }
+    }
+
+    /// 消费冷启动期间暂存的深链分区（装配完成后调用）。
+    private func consumePendingSectionIfNeeded() {
+        guard let section = pendingSection else { return }
+        pendingSection = nil
+        showMain(section: section)
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -38,6 +53,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         state.openMainWindow = { [weak self] in self?.showMain(section: nil) }
         state.openMainSection = { [weak self] sec in self?.showMain(section: sec) }
+
+        // 冷启动深链：装配完成后补开主窗口。
+        consumePendingSectionIfNeeded()
 
         if Prefs.shared.launchAtLogin { LoginItem.setEnabled(true) }
         Notifications.shared.requestAuthorization()
@@ -67,6 +85,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        guard state != nil else { return false }
         showMain(section: nil)
         return false
     }
