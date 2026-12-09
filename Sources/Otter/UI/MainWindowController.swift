@@ -1,14 +1,15 @@
 import AppKit
 import SwiftUI
 
-// MARK: - 主界面分区（收敛为 3 个按需核心分区）
+// MARK: - 主界面分区（清理 / 卸载 / 磁盘 / 设置）
 
 enum MainSection: String, CaseIterable, Identifiable {
-    case clean, disk, settings
+    case clean, uninstall, disk, settings
     var id: String { rawValue }
     var title: String {
         switch self {
         case .clean: return L("清理", "Clean")
+        case .uninstall: return L("卸载", "Uninstall")
         case .disk: return L("磁盘", "Disk")
         case .settings: return L("设置", "Settings")
         }
@@ -16,6 +17,7 @@ enum MainSection: String, CaseIterable, Identifiable {
     var icon: String {
         switch self {
         case .clean: return "sparkles"
+        case .uninstall: return "trash"
         case .disk: return "internaldrive"
         case .settings: return "gearshape"
         }

@@ -3,13 +3,15 @@ import AppKit
 
 // MARK: - 主界面根视图（侧栏 + 三分区）
 //
-// 分区状态由根视图持有（@StateObject），切换分区不丢失扫描/清理进度。
+// 分区状态由根视图持有（@StateObject），切换分区不丢失扫描/清理进度；
+// 卸载分区离开时由视图自身释放图标/选中态（见 UninstallViewModel.leaveSection）。
 // 外观完全交给系统：侧栏用 sidebar 材质，内容区用语义页底色，深浅色自动适配。
 struct MainRootView: View {
     @ObservedObject var state: AppState
     @ObservedObject private var results = OperationResultCenter.shared
 
     @StateObject private var clean = CleanViewModel()
+    @StateObject private var uninstall = UninstallViewModel()
     @StateObject private var disk = DiskViewModel()
 
     var body: some View {
@@ -37,6 +39,8 @@ struct MainRootView: View {
         switch MainSection(rawValue: state.selectedSection) ?? .clean {
         case .clean:
             CleanView(model: clean)
+        case .uninstall:
+            UninstallView(model: uninstall)
         case .disk:
             DiskView(model: disk)
         case .settings:

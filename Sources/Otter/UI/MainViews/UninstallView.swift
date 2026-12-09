@@ -1,0 +1,973 @@
+import SwiftUI
+import AppKit
+
+// MARK: - 卸载分区（ViewModel）
+//
+// 轻量化约束（相对旧版的关键差异）：
+//   · 进入分区**不自动扫描**：只展示会话内缓存的应用/体积，或空态 +「扫描」按钮；
+//   · 体积在后台逐行计算、可取消、按 app 会话内缓存；「重算体积」显式重来；
+//   · 图标加载后进内存，离开分区调用 `leaveSection()` 释放（旧版只增不清）；
+//   · 残留扫描只在用户选中应用时执行；离开分区丢弃选中与扫描结果；
+//   · 不新增任何常驻 timer / 后台任务 / 磁盘缓存。
+final class UninstallViewModel: ObservableObject {
+    enum SortMode: String, CaseIterable, Identifiable {
+        case nameAsc, nameDesc, sizeDesc
+        var id: String { rawValue }
+        var label: String {
+            switch self {
+            case .nameAsc: return L("名称 A→Z", "Name A→Z")
+            case .nameDesc: return L("名称 Z→A", "Name Z→A")
+            case .sizeDesc: return L("体积大→小", "Size Largest")
+            }
+        }
+    }
+
+    // MARK: 应用列表
+
+    @Published private(set) var apps: [AppItem] = []
+    @Published private(set) var hasLoadedApps = false
+    @Published private(set) var isLoadingApps = false
+    @Published private(set) var appError: String?
+
+    @Published var query: String = ""
+    @Published var sortMode: SortMode = .nameAsc
+
+    // MARK: 体积（后台逐行 + 会话内缓存）
+
+    @Published private(set) var sizes: [String: Int64] = [:]
+    @Published private(set) var isComputingSizes = false
+    @Published private(set) var sizeStatus: String = ""
+
+    // MARK: 选中应用 / 残留
+
+    @Published private(set) var selectedAppId: String?
+    @Published private(set) var scans: [String: UninstallScan] = [:]
+    @Published private(set) var isScanning = false
+    @Published private(set) var selectedIds: Set<String> = []
+    @Published private(set) var expandedKinds: Set<String> = []
+    @Published private(set) var isTrashing = false
+    @Published private(set) var errorText: String?
+    @Published private(set) var noticeText: String?
+
+    // MARK: 图标（离开分区即释放）
+
+    @Published private(set) var icons: [String: NSImage] = [:]
+    private var iconEpoch = 0
+
+    private var didAutoScan = false
+    private var autoSelectPending = false
+
+    private let sizeLock = NSLock()
+    private var sizeGeneration = 0
+
+    var serviceReady: Bool { Services.shared.uninstall != nil }
+    var isBusy: Bool { isLoadingApps || isScanning || isTrashing }
+    var selectedApp: AppItem? { apps.first { $0.id == selectedAppId } }
+    var currentScan: UninstallScan? { selectedAppId.flatMap { scans[$0] } }
+
+    // MARK: 生命周期
+
+    /// 验收钩子：OTTER_AUTO_SCAN=uninstall 时进页面自动枚举 + 选中第一个应用扫描残留。
+    /// 正常使用不自动扫描，首屏保持「未扫描」引导。
+    func autoScanIfRequested() {
+        guard !didAutoScan,
+              ProcessInfo.processInfo.environment["OTTER_AUTO_SCAN"] == "uninstall" else { return }
+        didAutoScan = true
+        if hasLoadedApps {
+            if let first = filteredApps.first { select(first) }
+        } else {
+            autoSelectPending = true
+            scanApps()
+        }
+    }
+
+    /// 离开分区 / 窗口关闭：释放图标、取消体积任务、丢弃选中与残留扫描结果。
+    /// 保留应用列表与体积缓存（会话内缓存，避免每次进页重复枚举/递归）。
+    func leaveSection() {
+        cancelSizePass()
+        releaseIcons()
+        clearSelection()
+        scans = [:]
+        errorText = nil
+        noticeText = nil
+        autoSelectPending = false
+    }
+
+    func retryService() {
+        objectWillChange.send()
+        if serviceReady {
+            scanApps()
+        } else {
+            appError = "服务仍未就绪。"
+        }
+    }
+
+    // MARK: 应用列表 / 体积
+
+    func scanApps(forceSizes: Bool = false) {
+        guard let service = Services.shared.uninstall else {
+            appError = "卸载服务未就绪。"
+            return
+        }
+        guard !isLoadingApps, !isTrashing else { return }
+        isLoadingApps = true
+        appError = nil
+        noticeText = nil
+        service.listApps { [weak self] result in
+            DispatchQueue.main.async {
+                guard let self = self else { return }
+                self.isLoadingApps = false
+                switch result {
+                case .success(let list):
+                    self.apps = list
+                    self.hasLoadedApps = true
+                    let ids = Set(list.map { $0.id })
+                    self.sizes = self.sizes.filter { ids.contains($0.key) }
+                    self.scans = self.scans.filter { ids.contains($0.key) }
+                    if let selected = self.selectedAppId, !ids.contains(selected) {
+                        self.clearSelection()
+                    }
+                    self.computeSizes(force: forceSizes)
+                    if self.autoSelectPending, let first = self.filteredApps.first {
+                        self.autoSelectPending = false
+                        self.select(first)
+                    }
+                case .failure(let error):
+                    self.appError = "加载应用列表失败：\(error.localizedDescription)"
+                }
+            }
+        }
+    }
+
+    /// 「重算体积」：清空本会话体积缓存后重新逐行计算。
+    func refreshSizes() {
+        guard !apps.isEmpty else { return }
+        computeSizes(force: true)
+    }
+
+    func cancelSizePass() {
+        sizeLock.lock()
+        sizeGeneration += 1
+        sizeLock.unlock()
+        if isComputingSizes {
+            isComputingSizes = false
+            sizeStatus = L("已停止计算体积", "Size calculation stopped")
+        }
+    }
+
+    private func computeSizes(force: Bool) {
+        guard !apps.isEmpty else { return }
+        if force {
+            sizes = [:]
+        }
+        let pending = apps.filter { sizes[$0.id] == nil }
+        guard !pending.isEmpty else {
+            isComputingSizes = false
+            sizeStatus = L("体积已全部计算", "Sizes ready")
+            return
+        }
+
+        sizeLock.lock()
+        sizeGeneration += 1
+        let generation = sizeGeneration
+        sizeLock.unlock()
+
+        isComputingSizes = true
+        sizeStatus = L("正在后台计算体积 0/\(pending.count)", "Computing sizes 0/\(pending.count)")
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            for (index, app) in pending.enumerated() {
+                guard let self = self, self.sizeIsCurrent(generation) else { return }
+                let bytes = UninstallService.allocatedSize(at: app.path,
+                                                           isCancelled: { [weak self] in
+                                                               self?.sizeIsCurrent(generation) != true
+                                                           })
+                DispatchQueue.main.async { [weak self] in
+                    guard let self = self, self.sizeIsCurrent(generation) else { return }
+                    self.sizes[app.id] = bytes
+                    self.sizeStatus = L("正在后台计算体积 \(index + 1)/\(pending.count)",
+                                        "Computing sizes \(index + 1)/\(pending.count)")
+                }
+            }
+            DispatchQueue.main.async { [weak self] in
+                guard let self = self, self.sizeIsCurrent(generation) else { return }
+                self.isComputingSizes = false
+                self.sizeStatus = L("体积计算完成", "Sizes ready")
+            }
+        }
+    }
+
+    private func sizeIsCurrent(_ generation: Int) -> Bool {
+        sizeLock.lock()
+        defer { sizeLock.unlock() }
+        return generation == sizeGeneration
+    }
+
+    // MARK: 筛选 / 排序
+
+    var filteredApps: [AppItem] {
+        let q = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        var list = q.isEmpty ? apps : apps.filter {
+            $0.name.lowercased().contains(q) || $0.path.lowercased().contains(q)
+                || ($0.bundleId ?? "").lowercased().contains(q)
+        }
+        switch sortMode {
+        case .nameAsc:
+            list.sort { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+        case .nameDesc:
+            list.sort { $0.name.localizedStandardCompare($1.name) == .orderedDescending }
+        case .sizeDesc:
+            list.sort { (sizes[$0.id] ?? -1) > (sizes[$1.id] ?? -1) }
+        }
+        return list
+    }
+
+    // MARK: 图标
+
+    func icon(for app: AppItem) -> NSImage? { icons[app.path] }
+
+    func loadIconIfNeeded(_ app: AppItem) {
+        guard icons[app.path] == nil else { return }
+        let path = app.path
+        let epoch = iconEpoch
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            let image = NSWorkspace.shared.icon(forFile: path)
+            DispatchQueue.main.async {
+                // 离开分区后 epoch 已变：迟到的图标不再写回，避免缓存「复活」。
+                guard let self = self, self.iconEpoch == epoch else { return }
+                self.icons[path] = image
+            }
+        }
+    }
+
+    /// 释放图标缓存（离开分区 / 关窗）。epoch 自增使在途加载作废。
+    func releaseIcons() {
+        iconEpoch += 1
+        icons.removeAll(keepingCapacity: false)
+    }
+
+    // MARK: 选中应用 / 扫描残留
+
+    func select(_ app: AppItem) {
+        guard !isTrashing else { return }
+        if selectedAppId == app.id, scans[app.id] != nil, errorText == nil, !isScanning { return }
+        selectedAppId = app.id
+        selectedIds = []
+        expandedKinds = []
+        errorText = nil
+        noticeText = nil
+        guard let service = Services.shared.uninstall else {
+            errorText = "卸载服务未就绪。"
+            return
+        }
+        isScanning = true
+        service.scan(app) { [weak self] result in
+            DispatchQueue.main.async {
+                guard let self = self, self.selectedAppId == app.id else { return }
+                self.isScanning = false
+                switch result {
+                case .success(let scan):
+                    self.scans[app.id] = scan
+                    self.selectedIds = Set(scan.leftovers.map { $0.id })
+                    self.expandedKinds = Set(scan.leftovers.map { $0.kind })
+                    if scan.leftovers.isEmpty {
+                        self.noticeText = L("未发现关联残留，只处理扫描出的项目。",
+                                            "No leftovers found; only scanned items are handled.")
+                    }
+                case .failure(let error):
+                    self.errorText = "扫描残留失败：\(error.localizedDescription)"
+                    if Prefs.shared.notificationsEnabled {
+                        Notifications.shared.postUninstallFailed(app: app.name,
+                                                                 reason: "扫描残留失败：\(error.localizedDescription)")
+                    }
+                }
+            }
+        }
+    }
+
+    func rescanSelected() {
+        guard let app = selectedApp else { return }
+        scans[app.id] = nil
+        select(app)
+    }
+
+    private func clearSelection() {
+        selectedAppId = nil
+        selectedIds = []
+        expandedKinds = []
+        isScanning = false
+    }
+
+    // MARK: 勾选
+
+    func isSelected(_ item: LeftoverItem) -> Bool { selectedIds.contains(item.id) }
+
+    func toggle(_ item: LeftoverItem) {
+        if selectedIds.contains(item.id) { selectedIds.remove(item.id) } else { selectedIds.insert(item.id) }
+    }
+
+    func isKindAllSelected(_ kind: String) -> Bool {
+        guard let items = currentScan?.leftovers.filter({ $0.kind == kind }), !items.isEmpty else { return false }
+        return items.allSatisfy { selectedIds.contains($0.id) }
+    }
+
+    func toggleKind(_ kind: String) {
+        guard let items = currentScan?.leftovers.filter({ $0.kind == kind }), !items.isEmpty else { return }
+        let all = isKindAllSelected(kind)
+        for item in items {
+            if all { selectedIds.remove(item.id) } else { selectedIds.insert(item.id) }
+        }
+    }
+
+    var allSelected: Bool {
+        guard let scan = currentScan, !scan.leftovers.isEmpty else { return false }
+        return scan.leftovers.allSatisfy { selectedIds.contains($0.id) }
+    }
+
+    func toggleAll() {
+        guard let scan = currentScan else { return }
+        selectedIds = allSelected ? [] : Set(scan.leftovers.map { $0.id })
+    }
+
+    func selectedBytes() -> Int64 {
+        guard let scan = currentScan else { return 0 }
+        return scan.leftovers.filter { selectedIds.contains($0.id) }.reduce(Int64(0)) { $0 + $1.bytes }
+    }
+
+    /// 按分类分组（固定顺序）。
+    func groupedLeftovers() -> [(kind: String, items: [LeftoverItem])] {
+        guard let scan = currentScan else { return [] }
+        var buckets: [String: [LeftoverItem]] = [:]
+        for item in scan.leftovers {
+            let kind = Self.kindOrder.contains(item.kind) ? item.kind : "other"
+            buckets[kind, default: []].append(item)
+        }
+        var result: [(String, [LeftoverItem])] = []
+        for kind in Self.kindOrder {
+            if let items = buckets[kind], !items.isEmpty {
+                result.append((kind, items.sorted { $0.bytes > $1.bytes }))
+            }
+        }
+        return result
+    }
+
+    func toggleExpanded(_ kind: String) {
+        if expandedKinds.contains(kind) { expandedKinds.remove(kind) } else { expandedKinds.insert(kind) }
+    }
+
+    // MARK: 执行卸载
+
+    func trashSelected() {
+        guard let service = Services.shared.uninstall,
+              let app = selectedApp,
+              let scan = currentScan else { return }
+        let items = scan.leftovers.filter { selectedIds.contains($0.id) }
+        guard !items.isEmpty else { return }
+        isTrashing = true
+        errorText = nil
+        noticeText = nil
+        let bytes = items.reduce(Int64(0)) { $0 + $1.bytes }
+        service.trash(items) { [weak self] result in
+            DispatchQueue.main.async {
+                guard let self = self else { return }
+                self.isTrashing = false
+                switch result {
+                case .success(let count):
+                    let moved = count > 0 ? count : items.count
+                    let appGone = !FileManager.default.fileExists(atPath: app.path)
+                    if appGone {
+                        self.apps.removeAll { $0.id == app.id }
+                        self.sizes[app.id] = nil
+                        self.scans[app.id] = nil
+                        self.clearSelection()
+                        self.noticeText = L("已将「\(app.name)」及 \(moved) 项残留移入废纸篓，可从废纸篓还原。",
+                                            "Moved \(app.name) and \(moved) leftover items to Trash. Restorable.")
+                        OperationResultCenter.shared.post(kind: .success, title: "卸载完成",
+                                                          message: "\(app.name)：已将 \(moved) 项移入废纸篓，可从废纸篓还原")
+                        CleanHistoryStore.shared.add(kind: "uninstall", freedBytes: 0,
+                                                     trashedBytes: bytes, items: moved,
+                                                     note: app.name)
+                        if Prefs.shared.notificationsEnabled {
+                            Notifications.shared.postUninstallFinished(app: app.name, bytes: bytes)
+                        }
+                    } else {
+                        self.errorText = L("已移入 \(moved) 项，但应用本体未能移动（可能没有权限或正在运行）。",
+                                           "Moved \(moved) items, but the app itself could not be moved (permission or still running).")
+                        self.scans[app.id] = nil
+                        self.select(app)
+                    }
+                case .failure(let error):
+                    self.errorText = "卸载失败：\(error.localizedDescription)"
+                    if Prefs.shared.notificationsEnabled {
+                        Notifications.shared.postUninstallFailed(app: app.name,
+                                                                 reason: "卸载失败：\(error.localizedDescription)")
+                        OperationResultCenter.shared.post(kind: .error, title: "卸载失败",
+                                                          message: error.localizedDescription)
+                    }
+                }
+            }
+        }
+    }
+
+    var confirmMessage: String {
+        guard let app = selectedApp else { return "" }
+        return L("确定移除「\(app.name)」的 \(selectedIds.count) 项文件吗？\n\n合计 \(Fmt.bytes(Double(selectedBytes())))，将移入系统废纸篓（可还原）。",
+                 "Remove \(selectedIds.count) items of \(app.name)?\n\n\(Fmt.bytes(Double(selectedBytes()))) will move to Trash and can be restored.")
+    }
+
+    // MARK: 分类展示元数据
+
+    static let kindOrder = ["app", "cache", "prefs", "data", "state", "logs", "agent", "other"]
+
+    static func kindName(_ kind: String) -> String {
+        switch kind {
+        case "app": return L("应用本体", "App")
+        case "cache": return L("缓存", "Caches")
+        case "prefs": return L("偏好设置", "Preferences")
+        case "data": return L("数据", "Data")
+        case "state": return L("窗口状态", "Window State")
+        case "logs": return L("日志", "Logs")
+        case "agent": return L("启动项", "Launch Agents")
+        default: return L("其他", "Other")
+        }
+    }
+
+    static func kindTint(_ kind: String) -> Color {
+        switch kind {
+        case "app": return .accentColor
+        case "cache": return Color(nsColor: .systemOrange)
+        case "prefs": return Color(nsColor: .systemBlue)
+        case "data": return Color(nsColor: .systemPurple)
+        case "state": return Color(nsColor: .systemTeal)
+        case "logs": return Color.secondary
+        case "agent": return Color(nsColor: .systemIndigo)
+        default: return Color.secondary
+        }
+    }
+}
+
+// MARK: - 卸载分区（视图）
+// 局部 UI 状态放 ObservableObject（本机无 SwiftUIMacros，不能把 @State 宏用在属性上以外的场景）。
+final class UninstallUIState: ObservableObject {
+    @Published var confirmTrash = false
+}
+
+struct UninstallView: View {
+    @ObservedObject var model: UninstallViewModel
+    @StateObject private var ui = UninstallUIState()
+
+    var body: some View {
+        VStack(spacing: 0) {
+            SectionHeader(title: L("卸载", "Uninstall"),
+                          subtitle: L("移除应用本体与残留文件；默认移入系统废纸篓，可随时还原。",
+                                      "Remove apps and leftovers. Items go to Trash by default and can be restored.")) {
+                HStack(spacing: DS.sm) {
+                    if model.isBusy {
+                        ProgressView().controlSize(.small)
+                    }
+                    Button(model.hasLoadedApps ? L("重新扫描", "Rescan") : L("扫描应用", "Scan Apps")) {
+                        model.scanApps()
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(model.isBusy || !model.serviceReady)
+                }
+            }
+
+            if !model.serviceReady {
+                ServiceUnavailableView(section: L("卸载", "Uninstall")) { model.retryService() }
+            } else {
+                content
+            }
+        }
+        .onAppear { model.autoScanIfRequested() }
+        .onDisappear { model.leaveSection() }
+        .alert(L("确认移入废纸篓？", "Move to Trash?"), isPresented: $ui.confirmTrash) {
+            Button(L("取消", "Cancel"), role: .cancel) {}
+            Button(L("移入废纸篓", "Move to Trash"), role: .destructive) { model.trashSelected() }
+        } message: {
+            Text(model.confirmMessage)
+        }
+    }
+
+    @ViewBuilder
+    private var content: some View {
+        VStack(spacing: 0) {
+            if let error = model.appError {
+                StatusBanner(kind: .error, title: error)
+                    .padding(.horizontal, DS.pageInset)
+                    .padding(.bottom, DS.md)
+            }
+            // 结果横幅放在列表/详情之上：卸载成功后选中态已清空，仍要能看到结果。
+            if let notice = model.noticeText {
+                StatusBanner(kind: .success, title: notice)
+                    .padding(.horizontal, DS.pageInset)
+                    .padding(.bottom, DS.md)
+            }
+            if model.isLoadingApps && model.apps.isEmpty {
+                loadingApps
+            } else if model.hasLoadedApps && model.apps.isEmpty {
+                EmptyStateView(icon: "trash",
+                               title: L("没有找到可卸载的应用", "No Apps Found"),
+                               message: L("Otter 只枚举 /Applications 与 ~/Applications 顶层的 .app，没有找到应用。",
+                                          "Otter only lists top-level .app bundles in /Applications and ~/Applications."),
+                               actionTitle: L("重新扫描", "Rescan")) { model.scanApps() }
+            } else if !model.hasLoadedApps {
+                EmptyStateView(icon: "square.stack.3d.up",
+                               title: L("点击扫描，列出已安装应用", "Scan to list installed apps"),
+                               message: L("扫描只读取应用目录，不会删除任何东西；体积在后台逐个计算，可随时停止。",
+                                          "Scanning only reads the app folders and deletes nothing. Sizes are computed in the background and can be stopped."),
+                               actionTitle: L("扫描应用", "Scan Apps")) { model.scanApps() }
+            } else {
+                HStack(spacing: 0) {
+                    appListPane
+                        .frame(width: 300)
+                    Rectangle().fill(DS.divider).frame(width: DS.hairline)
+                    detailPane
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
+            }
+        }
+    }
+
+    // MARK: 首屏加载
+
+    private var loadingApps: some View {
+        PanelCard {
+            HStack(spacing: DS.md) {
+                ProgressView().controlSize(.small)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(L("正在枚举应用…", "Listing apps…")).font(.callout.weight(.medium))
+                    Text(L("只读取应用目录顶层，不递归、不扫描残留。", "Top-level only; no recursion, no leftover scan."))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
+            }
+        }
+        .padding(.horizontal, DS.pageInset)
+        .frame(maxHeight: .infinity, alignment: .top)
+    }
+
+    // MARK: 左侧应用列表
+
+    private var appListPane: some View {
+        VStack(alignment: .leading, spacing: DS.sm) {
+            UninstallSearchField(placeholder: L("搜索应用…", "Search apps…"), text: Binding(
+                get: { model.query },
+                set: { model.query = $0 }
+            ))
+            .padding(.horizontal, DS.md)
+
+            HStack(spacing: DS.sm) {
+                Text("\(model.filteredApps.count) " + L("个应用", "apps"))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .monospacedDigit()
+                Spacer(minLength: DS.sm)
+                if model.isComputingSizes {
+                    Button(L("停止", "Stop")) { model.cancelSizePass() }
+                        .buttonStyle(.plain)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                Button {
+                    model.refreshSizes()
+                } label: {
+                    Image(systemName: "arrow.clockwise")
+                        .font(.system(size: 10, weight: .semibold))
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(.secondary)
+                .disabled(model.apps.isEmpty || model.isTrashing)
+                .help(L("重算全部体积", "Recompute all sizes"))
+                Menu {
+                    ForEach(UninstallViewModel.SortMode.allCases) { mode in
+                        Button(mode.label) { model.sortMode = mode }
+                    }
+                } label: {
+                    HStack(spacing: 3) {
+                        Image(systemName: "arrow.up.arrow.down").font(.system(size: 9))
+                        Text(model.sortMode.label).font(.caption)
+                    }
+                    .foregroundStyle(.secondary)
+                }
+                .menuStyle(.borderlessButton)
+                .fixedSize()
+            }
+            .padding(.horizontal, DS.md)
+
+            if model.isComputingSizes {
+                Text(model.sizeStatus)
+                    .font(.caption2)
+                    .foregroundStyle(.tertiary)
+                    .lineLimit(1)
+                    .padding(.horizontal, DS.md)
+            }
+
+            ScrollView {
+                LazyVStack(spacing: 1) {
+                    ForEach(model.filteredApps) { app in
+                        appRow(app)
+                    }
+                }
+                .padding(.horizontal, DS.sm)
+                .padding(.bottom, DS.md)
+            }
+            .overlay {
+                if model.filteredApps.isEmpty {
+                    Text(model.query.isEmpty
+                         ? L("未找到应用", "No apps")
+                         : L("没有匹配的应用", "No matching apps"))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .padding(.top, DS.lg)
+                        .frame(maxHeight: .infinity, alignment: .top)
+                }
+            }
+        }
+        .padding(.top, DS.xs)
+        .frame(maxHeight: .infinity, alignment: .top)
+    }
+
+    private func appRow(_ app: AppItem) -> some View {
+        let selected = model.selectedAppId == app.id
+        return Button {
+            model.select(app)
+        } label: {
+            HStack(spacing: DS.sm) {
+                appIcon(app, size: 26)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(app.name)
+                        .font(.callout.weight(selected ? .semibold : .regular))
+                        .lineLimit(1)
+                    Text(app.bundleId ?? app.path)
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                }
+                Spacer(minLength: DS.xs)
+                sizeLabel(app, selected: selected)
+            }
+            .padding(.horizontal, DS.sm)
+            .padding(.vertical, 5)
+            .frame(minHeight: DS.rowHeight)
+            .background(
+                DS.shape(DS.controlRadius)
+                    .fill(selected ? Color.accentColor.opacity(0.14) : Color.clear)
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onAppear { model.loadIconIfNeeded(app) }
+    }
+
+    @ViewBuilder
+    private func sizeLabel(_ app: AppItem, selected: Bool) -> some View {
+        if let size = model.sizes[app.id] {
+            Text(Fmt.bytes(Double(size)))
+                .font(.system(size: 10.5, design: .monospaced))
+                .monospacedDigit()
+                .foregroundStyle(selected ? Color.primary : Color.secondary)
+        } else if model.isComputingSizes {
+            ProgressView().controlSize(.mini)
+        } else {
+            Text("—").font(.caption2).foregroundStyle(.tertiary)
+        }
+    }
+
+    @ViewBuilder
+    private func appIcon(_ app: AppItem, size: CGFloat) -> some View {
+        if let image = model.icon(for: app) {
+            Image(nsImage: image)
+                .resizable()
+                .interpolation(.high)
+                .frame(width: size, height: size)
+        } else {
+            ZStack {
+                DS.shape(size * 0.24).fill(DS.fill)
+                Text(String(app.name.prefix(1)))
+                    .font(.system(size: size * 0.45, weight: .semibold))
+                    .foregroundStyle(.secondary)
+            }
+            .frame(width: size, height: size)
+        }
+    }
+
+    // MARK: 右侧详情
+
+    @ViewBuilder
+    private var detailPane: some View {
+        if let app = model.selectedApp {
+            detailForApp(app)
+        } else {
+            EmptyStateView(icon: "cursorarrow.click.2",
+                           title: L("选择一个应用", "Select an App"),
+                           message: L("从左侧选择要卸载的应用，Otter 只会扫描它的本体、缓存、偏好、日志与数据文件。",
+                                      "Pick an app on the left. Otter scans only its bundle, caches, preferences, logs and data.")
+            )
+        }
+    }
+
+    private func detailForApp(_ app: AppItem) -> some View {
+        VStack(spacing: 0) {
+            ScrollView {
+                VStack(alignment: .leading, spacing: DS.md) {
+                    appHeader(app)
+
+                    if let error = model.errorText {
+                        StatusBanner(kind: .error, title: error,
+                                     actionTitle: L("重新扫描", "Rescan")) { model.rescanSelected() }
+                    }
+
+                    if model.isScanning {
+                        PanelCard {
+                            HStack(spacing: DS.md) {
+                                ProgressView().controlSize(.small)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(L("正在扫描关联文件…", "Scanning related files…"))
+                                        .font(.callout.weight(.medium))
+                                    Text(L("只扫描 ~/Library 的约定目录，不做全盘搜索。",
+                                           "Only the conventional ~/Library locations; no full-disk search."))
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
+                                Spacer()
+                            }
+                        }
+                    } else if let scan = model.currentScan {
+                        if scan.leftovers.isEmpty {
+                            StatusBanner(kind: .info,
+                                         title: L("未发现关联残留", "No Leftovers Found"),
+                                         message: L("该应用没有可清理的残留文件，Otter 不会删除列表外的任何东西。",
+                                                    "No leftover files were found. Otter only touches listed items."))
+                        } else {
+                            leftoversSection(scan)
+                        }
+                    }
+                }
+                .padding(.horizontal, DS.pageInset)
+                .padding(.bottom, DS.lg)
+            }
+
+            if model.currentScan != nil && !model.isScanning {
+                bottomBar
+            }
+        }
+        .frame(maxHeight: .infinity, alignment: .top)
+    }
+
+    private func appHeader(_ app: AppItem) -> some View {
+        PanelCard {
+            HStack(alignment: .center, spacing: DS.md) {
+                appIcon(app, size: 40)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(app.name)
+                        .font(.title3.weight(.semibold))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
+                    Text(app.path)
+                        .font(.system(size: 10.5, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                        .textSelection(.enabled)
+                    HStack(spacing: DS.sm) {
+                        if let bundleId = app.bundleId {
+                            UninstallKindTag(text: bundleId, tint: Color.secondary)
+                        }
+                        if let size = model.sizes[app.id] {
+                            Text(Fmt.bytes(Double(size)))
+                                .font(.caption2)
+                                .monospacedDigit()
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                }
+                Spacer(minLength: DS.xs)
+                Button {
+                    model.rescanSelected()
+                } label: {
+                    Image(systemName: "arrow.clockwise")
+                        .font(.system(size: 11, weight: .semibold))
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .disabled(model.isScanning || model.isTrashing)
+                .help(L("重新扫描该应用", "Rescan this app"))
+            }
+        }
+        .padding(.top, DS.xs)
+    }
+
+    private func leftoversSection(_ scan: UninstallScan) -> some View {
+        VStack(alignment: .leading, spacing: DS.sm) {
+            SubHeader(text: L("关联文件", "Related Files"),
+                      trailing: "\(scan.leftovers.count) " + L("项", "items")
+                        + " · " + Fmt.bytes(Double(scan.totalBytes)))
+            VStack(spacing: 0) {
+                ForEach(Array(model.groupedLeftovers().enumerated()), id: \.element.kind) { index, group in
+                    if index > 0 {
+                        Rectangle().fill(DS.divider).frame(height: DS.hairline)
+                    }
+                    kindCard(kind: group.kind, items: group.items)
+                }
+            }
+            .cardSurface(padding: nil)
+
+            Text(L("默认移入系统废纸篓，误删可从废纸篓还原；应用数据移入后不再被应用读取。",
+                   "Items move to the system Trash and can be restored. App data stops being read once moved."))
+                .font(.caption2)
+                .foregroundStyle(.tertiary)
+                .padding(.top, DS.xs)
+        }
+    }
+
+    private func kindCard(kind: String, items: [LeftoverItem]) -> some View {
+        let expanded = model.expandedKinds.contains(kind)
+        let bytes = items.reduce(Int64(0)) { $0 + $1.bytes }
+        return VStack(spacing: 0) {
+            HStack(spacing: DS.sm) {
+                Toggle("", isOn: Binding(
+                    get: { model.isKindAllSelected(kind) },
+                    set: { _ in model.toggleKind(kind) }
+                ))
+                .toggleStyle(.checkbox)
+                .labelsHidden()
+
+                Button {
+                    model.toggleExpanded(kind)
+                } label: {
+                    Image(systemName: expanded ? "chevron.down" : "chevron.right")
+                        .font(.system(size: 9, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 12, height: 16)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+
+                UninstallKindTag(text: UninstallViewModel.kindName(kind),
+                                 tint: UninstallViewModel.kindTint(kind))
+                Text("\(items.count) " + L("项", "items"))
+                    .font(.caption)
+                    .foregroundStyle(.tertiary)
+                Spacer(minLength: DS.sm)
+                Text(Fmt.bytes(Double(bytes)))
+                    .font(.system(size: 12, weight: .semibold))
+                    .monospacedDigit()
+                    .foregroundStyle(model.isKindAllSelected(kind) ? Color.primary : Color.secondary)
+            }
+            .padding(.horizontal, DS.md)
+            .padding(.vertical, 9)
+            .background(expanded ? DS.fill : Color.clear)
+            .contentShape(Rectangle())
+            .onTapGesture { model.toggleExpanded(kind) }
+
+            if expanded {
+                Rectangle().fill(DS.divider).frame(height: DS.hairline)
+                VStack(spacing: 0) {
+                    ForEach(items) { item in
+                        HStack(spacing: DS.sm) {
+                            Toggle("", isOn: Binding(
+                                get: { model.isSelected(item) },
+                                set: { _ in model.toggle(item) }
+                            ))
+                            .toggleStyle(.checkbox)
+                            .labelsHidden()
+                            .padding(.leading, 10)
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text((item.path as NSString).lastPathComponent)
+                                    .font(.callout)
+                                    .lineLimit(1)
+                                Text(item.path)
+                                    .font(.system(size: 10, design: .monospaced))
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                                    .truncationMode(.middle)
+                            }
+                            Spacer(minLength: DS.sm)
+                            Text(Fmt.bytes(Double(item.bytes)))
+                                .font(.system(size: 11, design: .monospaced))
+                                .monospacedDigit()
+                                .foregroundStyle(.secondary)
+                        }
+                        .padding(.horizontal, DS.md)
+                        .padding(.vertical, 5)
+                        .contentShape(Rectangle())
+                        .onTapGesture { model.toggle(item) }
+                    }
+                }
+                .padding(.vertical, DS.xs)
+            }
+        }
+    }
+
+    // MARK: 底栏
+
+    private var bottomBar: some View {
+        BottomBar {
+            Text(L("已选 ", "Selected ") + "\(model.selectedIds.count) " + L("项", "items")
+                 + " · " + Fmt.bytes(Double(model.selectedBytes())))
+                .font(.callout)
+                .foregroundStyle(.secondary)
+                .monospacedDigit()
+                .lineLimit(1)
+            Spacer()
+            Button(model.allSelected ? L("取消全选", "Deselect All") : L("全选", "Select All")) {
+                model.toggleAll()
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+            Button(L("移入废纸篓…", "Move to Trash…")) { ui.confirmTrash = true }
+                .buttonStyle(.borderedProminent)
+                .tint(Color(nsColor: .systemRed))
+                .disabled(model.selectedIds.isEmpty || model.isTrashing || model.isScanning)
+        }
+    }
+}
+
+// MARK: - 局部视觉零件（卸载分区专用，不污染共享组件）
+
+private struct UninstallSearchField: View {
+    let placeholder: String
+    @Binding var text: String
+
+    var body: some View {
+        HStack(spacing: DS.xs) {
+            Image(systemName: "magnifyingglass")
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(.secondary)
+            TextField(placeholder, text: $text)
+                .textFieldStyle(.plain)
+                .font(.callout)
+            if !text.isEmpty {
+                Button {
+                    text = ""
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.system(size: 10))
+                        .foregroundStyle(.tertiary)
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(.horizontal, DS.sm)
+        .frame(height: 26)
+        .background(DS.fill, in: DS.shape(DS.controlRadius))
+        .overlay(DS.shape(DS.controlRadius).strokeBorder(DS.stroke, lineWidth: DS.hairline))
+    }
+}
+
+private struct UninstallKindTag: View {
+    let text: String
+    let tint: Color
+
+    var body: some View {
+        Text(text)
+            .font(.system(size: 9.5, weight: .medium))
+            .foregroundStyle(tint)
+            .lineLimit(1)
+            .padding(.horizontal, 6)
+            .padding(.vertical, 1.5)
+            .background(tint.opacity(0.12), in: Capsule())
+    }
+}

@@ -7,7 +7,7 @@ enum OtterURLRouter {
     static func section(for url: URL) -> String? {
         guard url.scheme?.lowercased() == scheme else { return nil }
         let candidate = (url.host ?? url.path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))).lowercased()
-        let allowed = ["clean", "disk", "settings"]
+        let allowed = ["clean", "uninstall", "disk", "settings"]
         return allowed.contains(candidate) ? candidate : nil
     }
 }
