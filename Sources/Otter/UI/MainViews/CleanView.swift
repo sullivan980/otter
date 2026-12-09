@@ -209,12 +209,14 @@ final class CleanViewModel: ObservableObject {
 
     var confirmMessage: String {
         guard plan != nil else { return "" }
-        let hasSystem = selected.contains { $0.hasPrefix("system_caches|") }
-        var text = "将直接删除所勾选的 \(selectedCount()) 项，预计释放 \(Fmt.bytes(Double(selectedBytes())))。\n\n此操作不可撤销，确定继续？"
-        if hasSystem {
-            text += "\n\n系统缓存会请求一次管理员授权。"
+        let count = selectedCount()
+        let size = Fmt.bytes(Double(selectedBytes()))
+        if selected.contains(where: { $0.hasPrefix("system_caches|") }) {
+            return L("将把所勾选的 \(count) 项（预计 \(size)）中的普通项移入系统废纸篓，可在废纸篓还原。\n\n系统缓存经管理员授权后将直接删除，不可恢复。\n\n确定继续？",
+                     "Of the \(count) selected items (~\(size)), regular items move to Trash and can be restored.\n\nSystem caches are deleted permanently after admin authorization.\n\nContinue?")
         }
-        return text
+        return L("将把所勾选的 \(count) 项（预计 \(size)）移入系统废纸篓，可在废纸篓还原。\n\n确定继续？",
+                 "Move the \(count) selected items (~\(size)) to Trash. Restorable from Trash.\n\nContinue?")
     }
 
     func run() {
@@ -243,13 +245,20 @@ final class CleanViewModel: ObservableObject {
                     for line in tail { self.append(line) }
                     let total = cleanResult.freedBytes + cleanResult.trashedBytes
                     if cleanResult.success {
-                        if cleanResult.trashedBytes > 0 {
-                            self.statusLine = "已移入 Otter 回收站 \(Fmt.bytes(Double(cleanResult.trashedBytes)))，清空后释放"
+                        if cleanResult.trashedBytes > 0 && cleanResult.freedBytes > 0 {
+                            self.statusLine = L("普通项已移入系统废纸篓，系统缓存已直接删除",
+                                                "Regular items moved to Trash; system caches deleted")
+                        } else if cleanResult.trashedBytes > 0 {
+                            self.statusLine = L("已移入系统废纸篓 \(Fmt.bytes(Double(cleanResult.trashedBytes)))，可在废纸篓还原",
+                                                "Moved \(Fmt.bytes(Double(cleanResult.trashedBytes))) to Trash; restorable")
+                        } else if cleanResult.freedBytes > 0 {
+                            self.statusLine = L("清理完成，释放 \(Fmt.bytes(Double(cleanResult.freedBytes)))",
+                                                "Clean finished, \(Fmt.bytes(Double(cleanResult.freedBytes))) reclaimed")
                         } else {
-                            self.statusLine = "清理完成，释放 \(Fmt.bytes(Double(cleanResult.freedBytes)))"
+                            self.statusLine = L("没有需要处理的项目", "Nothing to clean")
                         }
                     } else {
-                        self.statusLine = "清理结束（部分失败）"
+                        self.statusLine = L("清理结束（部分失败）", "Clean finished (partial failures)")
                     }
                     if cleanResult.success {
                         Prefs.shared.lastCleanAt = Date().timeIntervalSince1970
@@ -260,18 +269,29 @@ final class CleanViewModel: ObservableObject {
                                                      items: self.selectedCount())
                     }
                     if cleanResult.success {
-                        let message = cleanResult.trashedBytes > 0
-                            ? "已移入 Otter 回收站 \(Fmt.bytes(Double(cleanResult.trashedBytes)))，共 \(self.selectedCount()) 项"
-                            : "已释放 \(Fmt.bytes(Double(cleanResult.freedBytes)))，共 \(self.selectedCount()) 项"
-                        OperationResultCenter.shared.post(kind: .success, title: "清理完成", message: message)
+                        var parts: [String] = []
+                        if cleanResult.trashedBytes > 0 {
+                            parts.append(L("移入系统废纸篓 \(Fmt.bytes(Double(cleanResult.trashedBytes)))（可在废纸篓还原）",
+                                           "moved \(Fmt.bytes(Double(cleanResult.trashedBytes))) to Trash (restorable)"))
+                        }
+                        if cleanResult.freedBytes > 0 {
+                            parts.append(L("系统缓存直接删除 \(Fmt.bytes(Double(cleanResult.freedBytes)))（不可恢复）",
+                                           "deleted \(Fmt.bytes(Double(cleanResult.freedBytes))) of system caches (permanent)"))
+                        }
+                        if parts.isEmpty { parts.append(L("没有需要处理的项目", "nothing to clean")) }
+                        OperationResultCenter.shared.post(kind: .success, title: "清理完成",
+                                                          message: parts.joined(separator: L("；", "; "))
+                                                            + L("，共 \(self.selectedCount()) 项", " (\(self.selectedCount()) items)"))
                     } else {
                         OperationResultCenter.shared.post(kind: .warning, title: "清理结束",
-                                                          message: "部分项目未能处理，可在日志中查看原因")
+                                                          message: L("部分项目未能处理，可在执行日志中查看原因",
+                                                                     "Some items could not be processed; see the log for details"))
                     }
                     if cleanResult.success, Prefs.shared.notificationsEnabled {
                         if cleanResult.trashedBytes > 0 {
                             Notifications.shared.post(title: "清理完成",
-                                                      body: "已移入 Otter 回收站 \(Fmt.bytes(Double(cleanResult.trashedBytes)))")
+                                                      body: L("已移入系统废纸篓 \(Fmt.bytes(Double(cleanResult.trashedBytes)))，可在废纸篓还原",
+                                                              "Moved \(Fmt.bytes(Double(cleanResult.trashedBytes))) to Trash; restorable"))
                         } else {
                             Notifications.shared.postCleanFinished(freedBytes: cleanResult.freedBytes)
                         }
@@ -286,10 +306,11 @@ final class CleanViewModel: ObservableObject {
                     }
                     self.phase = .failed
                     self.errorText = "清理失败：\(error.localizedDescription)"
+                    // 应用内失败卡片不受系统通知开关影响；只有系统通知受 Prefs 控制。
+                    OperationResultCenter.shared.post(kind: .error, title: "清理失败",
+                                                      message: error.localizedDescription)
                     if Prefs.shared.notificationsEnabled {
                         Notifications.shared.postCleanFailed("清理失败：\(error.localizedDescription)")
-                        OperationResultCenter.shared.post(kind: .error, title: "清理失败",
-                                                          message: error.localizedDescription)
                     }
                 }
             }
@@ -355,7 +376,7 @@ struct CleanView: View {
             }
         }
         .onAppear { model.autoScanIfRequested() }
-        .alert("确认清理？", isPresented: $ui.confirmRun) {
+        .alert(L("确认清理？", "Clean?"), isPresented: $ui.confirmRun) {
             Button(L("取消", "Cancel"), role: .cancel) {}
             Button(L("清理", "Clean"), role: .destructive) { model.run() }
         } message: {
@@ -610,10 +631,9 @@ struct CleanView: View {
             StatusBanner(kind: model.result?.success == true ? .success : .warning,
                          title: model.statusLine,
                          message: model.result?.success == true
-                            ? ((model.result?.trashedBytes ?? 0) > 0
-                                ? "已移入 Otter 回收站，可在「设置 → Otter 回收站」恢复；清空后释放磁盘。"
-                                : "已清理的项目不可恢复；菜单栏与 HUD 指标不受影响。")
-                            : "任务结束，但引擎返回了非成功状态，请查看执行日志。")
+                            ? doneMessage(model.result)
+                            : L("任务结束，但引擎返回了非成功状态，请查看执行日志。",
+                                "Finished, but the engine reported a non-success state. See the log."))
             if let result = model.result, !result.output.isEmpty {
                 ConsoleView(lines: result.output.split(separator: "\n").suffix(80).map(String.init),
                             height: 220, title: L("清理结果", "Result"))
@@ -627,6 +647,25 @@ struct CleanView: View {
             }
             .padding(.top, DS.xs)
         }
+    }
+
+    /// 结果页文案：与「普通项进系统废纸篓、系统缓存直删」的事实一致。
+    private func doneMessage(_ result: CleanResult?) -> String {
+        let trashed = result?.trashedBytes ?? 0
+        let freed = result?.freedBytes ?? 0
+        if trashed > 0 && freed > 0 {
+            return L("普通项已移入系统废纸篓，可在废纸篓还原；系统缓存经授权后已直接删除，不可恢复。",
+                     "Regular items moved to Trash and can be restored. System caches were deleted permanently after authorization.")
+        }
+        if trashed > 0 {
+            return L("已移入系统废纸篓，可在废纸篓还原；清空废纸篓后释放磁盘。",
+                     "Moved to Trash and restorable from Trash. Disk space is reclaimed after emptying Trash.")
+        }
+        if freed > 0 {
+            return L("已直接删除的系统缓存不可恢复。",
+                     "Deleted system caches cannot be recovered.")
+        }
+        return L("没有处理任何项目。", "Nothing was processed.")
     }
 
     // MARK: 底栏

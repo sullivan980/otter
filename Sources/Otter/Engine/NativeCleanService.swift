@@ -82,7 +82,7 @@ final class NativeCleanService: CleanServicing {
                     }
                     for url in targets.prefix(120) {
                         if whitelist.contains(url.path) { continue }
-                        let bytes = SafeTrashService.allocatedSize(of: url)
+                        let bytes = FileTrash.allocatedSize(of: url)
                         guard bytes > 0 else { continue }
                         items.append(CleanItem(id: url.path, label: url.lastPathComponent, bytes: bytes))
                         total += bytes
@@ -134,11 +134,12 @@ final class NativeCleanService: CleanServicing {
 
             var trashed: Int64 = 0
             if !normalPaths.isEmpty && !self.isCancelled() {
-                let move = SafeTrashService.shared.move(normalPaths)
+                // 普通项移入系统废纸篓（Finder 可恢复）；系统缓存仍走提权直删（见下）。
+                let move = FileTrash.moveToTrash(normalPaths)
                 removed += move.moved
                 trashed += move.bytes
                 errors.append(contentsOf: move.errors)
-                lines.append("移入 Otter 回收站 \(move.moved) 项（\(Fmt.bytes(Double(move.bytes)))）")
+                lines.append("移入系统废纸篓 \(move.moved) 项（\(Fmt.bytes(Double(move.bytes)))）")
             }
 
             if !systemPaths.isEmpty && !self.isCancelled() {

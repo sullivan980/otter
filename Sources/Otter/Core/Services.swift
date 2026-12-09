@@ -35,7 +35,7 @@ struct CleanResult {
     let success: Bool
     let freedBytes: Int64
     let output: String
-    /// 移入 Otter 回收站的字节数（清空后才真正释放）。
+    /// 移入系统废纸篓的字节数（清空废纸篓后才真正释放）。
     var trashedBytes: Int64 = 0
 }
 
@@ -81,6 +81,26 @@ protocol UninstallServicing: AnyObject {
     func listApps(completion: @escaping (Result<[AppItem], Error>) -> Void)
     func scan(_ app: AppItem, completion: @escaping (Result<UninstallScan, Error>) -> Void)
     func trash(_ items: [LeftoverItem], completion: @escaping (Result<Int, Error>) -> Void)
+    /// 带逐项失败原因的移入废纸篓（≥1 项成功即 success，failures 不再丢弃）。
+    func trashDetailed(_ items: [LeftoverItem], completion: @escaping (Result<TrashReport, Error>) -> Void)
+}
+
+/// 卸载「移入废纸篓」的结果：成功项数与逐项失败原因（部分失败时仍算完成）。
+struct TrashReport {
+    var moved: Int
+    var failures: [String]
+}
+
+extension UninstallServicing {
+    /// 默认实现：旧接口拿不到失败原因时退化为「0 失败」，不改变既有行为。
+    func trashDetailed(_ items: [LeftoverItem], completion: @escaping (Result<TrashReport, Error>) -> Void) {
+        trash(items) { result in
+            switch result {
+            case .success(let moved): completion(.success(TrashReport(moved: moved, failures: [])))
+            case .failure(let error): completion(.failure(error))
+            }
+        }
+    }
 }
 
 /// 服务容器：数据层在 bootstrap() 注入真实实现。
