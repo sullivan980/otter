@@ -83,7 +83,7 @@ struct HUDView: View {
                             .foregroundStyle(.tertiary)
                     }
                     Spacer()
-                    HUDValue(text: m.isReady ? Fmt.percent(m.cpuPercent) : "--",
+                    MetricValue(text: m.isReady ? Fmt.percent(m.cpuPercent) : "--",
                              size: 20, tint: loadColor(m.cpuPercent))
                 }
                 HUDSparkline(values: shell.historyValues(.cpu, count: 30).map { min(max($0 / 100, 0), 1) },
@@ -121,7 +121,7 @@ struct HUDView: View {
                             .foregroundStyle(.tertiary)
                     }
                     Spacer()
-                    HUDValue(text: m.isReady ? Fmt.percent(m.memUsedPercent) : "--",
+                    MetricValue(text: m.isReady ? Fmt.percent(m.memUsedPercent) : "--",
                              size: 20, tint: loadColor(m.memUsedPercent))
                 }
                 HUDSparkline(values: shell.historyValues(.mem, count: 30).map { min(max($0 / 100, 0), 1) },
@@ -140,7 +140,7 @@ struct HUDView: View {
                     HStack(alignment: .firstTextBaseline) {
                         Text(L("磁盘", "Disk")).font(.caption.weight(.semibold)).foregroundStyle(.secondary)
                         Spacer()
-                        HUDValue(text: m.isReady ? Fmt.percent(m.diskUsedPercent) : "--",
+                        MetricValue(text: m.isReady ? Fmt.percent(m.diskUsedPercent) : "--",
                                  size: 13,
                                  tint: m.diskUsedPercent >= 85 ? Color(nsColor: .systemRed) : .primary)
                     }
@@ -171,7 +171,7 @@ struct HUDView: View {
                 .font(.system(size: 8.5, weight: .bold))
                 .foregroundStyle(.secondary)
                 .frame(width: 10)
-            HUDValue(text: value, size: 12)
+            MetricValue(text: value, size: 12)
             Spacer(minLength: 0)
         }
     }

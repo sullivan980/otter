@@ -297,40 +297,6 @@ struct HUDCard<Content: View>: View {
     }
 }
 
-/// 大数值 + 小单位：数值主导、单位弱化，等宽数字防跳动。
-struct HUDValue: View {
-    let text: String
-    var size: CGFloat = 20
-    var tint: Color = .primary
-
-    var body: some View {
-        let parts = Self.split(text)
-        HStack(alignment: .firstTextBaseline, spacing: 1) {
-            Text(parts.0)
-                .font(.system(size: size, weight: .semibold))
-                .monospacedDigit()
-                .foregroundStyle(tint)
-            if !parts.1.isEmpty {
-                Text(parts.1)
-                    .font(.system(size: max(9, size * 0.5), weight: .medium))
-                    .foregroundStyle(.secondary)
-            }
-        }
-    }
-
-    /// "1.2M/s" → ("1.2", "M/s")；"37%" → ("37", "%")；"--" → ("--", "")
-    static func split(_ raw: String) -> (String, String) {
-        let body = raw.trimmingCharacters(in: .whitespaces)
-        var number = ""
-        for ch in body {
-            if ch.isNumber || ch == "." || ch == "-" { number.append(ch) } else { break }
-        }
-        guard !number.isEmpty else { return (body, "") }
-        let unit = String(body.dropFirst(number.count))
-        return (number, unit)
-    }
-}
-
 /// 迷你火花线（输入已归一化到 0...1）。
 struct HUDSparkline: View {
     var values: [Double]

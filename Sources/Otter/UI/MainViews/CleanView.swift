@@ -328,7 +328,7 @@ struct CleanView: View {
             SectionHeader(title: L("清理", "Clean"),
                           subtitle: L("扫描缓存、日志与临时文件；真实清理前会二次确认，可随时停止。",
                                       "Scan caches, logs and temporary files. Cleaning asks for confirmation and can be stopped anytime.")) {
-                HStack(spacing: 8) {
+                HStack(spacing: DS.sm) {
                     if model.isBusy {
                         ProgressView().controlSize(.small)
                     }
@@ -342,14 +342,14 @@ struct CleanView: View {
                 ServiceUnavailableView(section: "清理") { model.retryService() }
             } else {
                 ScrollView {
-                    VStack(alignment: .leading, spacing: 14) {
+                    VStack(alignment: .leading, spacing: DS.md) {
                         if let error = model.errorText {
                             StatusBanner(kind: .error, title: error, actionTitle: "重试") { model.scan() }
                         }
                         contentForPhase
                     }
-                    .padding(.horizontal, 24)
-                    .padding(.bottom, 18)
+                    .padding(.horizontal, DS.pageInset)
+                    .padding(.bottom, DS.lg)
                 }
                 bottomBar
             }
@@ -367,65 +367,297 @@ struct CleanView: View {
     private var contentForPhase: some View {
         switch model.phase {
         case .idle:
-            VStack(spacing: 10) {
-                EmptyStateView(icon: "sparkles",
-                               title: L("点击扫描，预览可清理项", "Scan to preview cleanable items"),
-                               message: L("扫描是只读预览，不会立刻删除任何文件；确认计划后才会执行清理。",
-               "Scanning is read-only and deletes nothing. Cleaning starts only after you confirm."),
-                               actionTitle: L("扫描可清理项", "Scan for Cleanables")) { model.scan() }
-                if let summary = lastCleanSummary {
-                    Text(summary)
-                        .font(.system(size: 10.5))
-                        .foregroundStyle(.secondary)
-                }
-            }
-            .frame(minHeight: 320)
-
+            idleContent
         case .scanning:
-            PanelCard {
-                VStack(alignment: .leading, spacing: 10) {
-                    HStack(spacing: 8) {
-                        ProgressView().controlSize(.small)
-                        Text(L("正在扫描…", "Scanning…")).font(.system(size: 12, weight: .semibold))
-                        Spacer()
-                        Text(model.statusLine)
-                            .font(.system(size: 10.5, design: .monospaced))
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                            .truncationMode(.middle)
-                    }
-                    ConsoleView(lines: model.lines, height: 220, title: "扫描输出")
-                }
+            progressCard(title: L("正在扫描…", "Scanning…"), consoleHeight: 220,
+                         consoleTitle: L("扫描输出", "Scan Output")) {
+                model.cancel()
             }
-
         case .previewed:
             previewContent
-
         case .running:
-            PanelCard {
-                VStack(alignment: .leading, spacing: 10) {
-                    HStack(spacing: 8) {
-                        ProgressView().controlSize(.small)
-                        Text(L("正在清理…", "Cleaning…")).font(.system(size: 12, weight: .semibold))
-                        Spacer()
-                        Button(L("停止", "Stop")) { model.cancel() }
-                            .buttonStyle(.bordered)
-                            .controlSize(.small)
-                    }
-                    Text(model.statusLine).font(.system(size: 10.5)).foregroundStyle(.secondary).lineLimit(1)
-                    ConsoleView(lines: model.lines, height: 260, title: "执行日志")
-                }
+            progressCard(title: L("正在清理…", "Cleaning…"), consoleHeight: 260,
+                         consoleTitle: L("执行日志", "Log"), showStop: true) {
+                model.cancel()
             }
-
         case .done:
             doneContent
-
         case .failed:
             EmptyStateView(icon: "exclamationmark.triangle",
                            title: L("操作未完成", "Operation Not Completed"),
                            message: model.errorText ?? L("请重试。", "Please try again."),
                            actionTitle: L("重新扫描", "Rescan")) { model.scan() }
-                .frame(minHeight: 280)
+                .frame(minHeight: 300)
+        }
+    }
+
+    // MARK: 未扫描
+
+    private var idleContent: some View {
+        VStack(spacing: DS.md) {
+            EmptyStateView(icon: "sparkles",
+                           title: L("点击扫描，预览可清理项", "Scan to preview cleanable items"),
+                           message: L("扫描是只读预览，不会立刻删除任何文件；确认计划后才会执行清理。",
+                                      "Scanning is read-only and deletes nothing. Cleaning starts only after you confirm."),
+                           actionTitle: L("扫描可清理项", "Scan for Cleanables")) { model.scan() }
+            if let summary = lastCleanSummary {
+                Text(summary)
+                    .font(.caption)
+                    .foregroundStyle(.tertiary)
+                    .padding(.bottom, DS.lg)
+            }
+        }
+        .frame(minHeight: 360)
+    }
+
+    // MARK: 扫描 / 执行中
+
+    private func progressCard(title: String,
+                              consoleHeight: CGFloat,
+                              consoleTitle: String,
+                              showStop: Bool = false,
+                              onStop: @escaping () -> Void) -> some View {
+        PanelCard {
+            VStack(alignment: .leading, spacing: DS.md) {
+                HStack(spacing: DS.sm) {
+                    ProgressView().controlSize(.small)
+                    Text(title).font(.callout.weight(.semibold))
+                    Spacer()
+                    if showStop {
+                        Button(L("停止", "Stop"), action: onStop)
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                    }
+                }
+                Text(model.statusLine)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                ConsoleView(lines: model.lines, height: consoleHeight, title: consoleTitle)
+            }
+        }
+    }
+
+    // MARK: 预览
+
+    @ViewBuilder
+    private var previewContent: some View {
+        VStack(alignment: .leading, spacing: DS.md) {
+            summaryCard
+
+            if let plan = model.plan, plan.categories.isEmpty {
+                PanelCard {
+                    EmptyStateView(icon: "leaf",
+                                   title: L("没有可清理的项目", "Nothing to Clean"),
+                                   message: L("扫描已完成，当前系统没有可清理的缓存、日志或临时文件。稍后可重新扫描。",
+                                              "Scan finished. No caches, logs or temporary files are currently cleanable."),
+                                   actionTitle: L("重新扫描", "Rescan")) { model.scan() }
+                        .frame(minHeight: 220)
+                        .padding(.vertical, DS.sm)
+                }
+            } else if let plan = model.plan {
+                categoryList(plan)
+                if !model.lines.isEmpty {
+                    disclosureConsole
+                }
+            }
+        }
+    }
+
+    private var summaryCard: some View {
+        PanelCard {
+            HStack(alignment: .center, spacing: DS.xl) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(L("预计可释放", "Reclaimable"))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    MetricValue(text: Fmt.bytes(Double(model.displayBytes)), size: 30, tint: .primary)
+                }
+                Divider().frame(height: 34)
+                StatChip(title: L("分类", "Groups"), value: "\(model.plan?.categories.count ?? 0)")
+                StatChip(title: L("条目", "Items"), value: "\(model.displayItemCount)")
+                StatChip(title: L("已勾选", "Selected"), value: "\(model.selectedCount())")
+                Spacer(minLength: DS.sm)
+                Button(model.allSelected ? L("取消全选", "Deselect All") : L("全选", "Select All")) { model.toggleAll() }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+            }
+        }
+    }
+
+    private func categoryList(_ plan: CleanPlan) -> some View {
+        VStack(alignment: .leading, spacing: DS.sm) {
+            SubHeader(text: L("清理分类", "Categories"), trailing: L("共 ", "Total ") + "\(plan.categories.count)" + L(" 类", ""))
+            VStack(spacing: 0) {
+                ForEach(Array(plan.categories.enumerated()), id: \.element.id) { index, category in
+                    if index > 0 {
+                        Rectangle().fill(DS.divider).frame(height: DS.hairline)
+                    }
+                    categoryCard(category)
+                }
+            }
+            .cardSurface(padding: nil)
+        }
+    }
+
+    private func categoryCard(_ category: CleanCategory) -> some View {
+        let expanded = model.expanded.contains(category.id)
+        let allSelected = model.isCategoryAllSelected(category)
+        return VStack(spacing: 0) {
+            HStack(spacing: DS.sm) {
+                Toggle("", isOn: Binding(
+                    get: { allSelected },
+                    set: { _ in model.toggleCategory(category) }
+                ))
+                .toggleStyle(.checkbox)
+                .labelsHidden()
+                .disabled(category.items.isEmpty)
+
+                Button {
+                    model.toggleExpanded(category)
+                } label: {
+                    Image(systemName: expanded ? "chevron.down" : "chevron.right")
+                        .font(.system(size: 9, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 12, height: 16)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .disabled(category.items.isEmpty)
+
+                Text(category.title).font(.callout.weight(.medium))
+                Text("\(category.items.count) " + L("项", "items"))
+                    .font(.caption)
+                    .foregroundStyle(.tertiary)
+                Spacer(minLength: DS.sm)
+                if category.items.isEmpty {
+                    Text(L("无可清理", "Nothing to clean"))
+                        .font(.caption)
+                        .foregroundStyle(.tertiary)
+                } else {
+                    Text(Fmt.bytes(Double(category.bytes)))
+                        .font(.system(size: 12, weight: .semibold))
+                        .monospacedDigit()
+                        .foregroundStyle(allSelected ? Color.primary : Color.secondary)
+                }
+            }
+            .padding(.horizontal, DS.md)
+            .padding(.vertical, 9)
+            .background(expanded ? DS.fill : Color.clear)
+            .contentShape(Rectangle())
+            .onTapGesture { if !category.items.isEmpty { model.toggleExpanded(category) } }
+
+            if expanded && !category.items.isEmpty {
+                Rectangle().fill(DS.divider).frame(height: DS.hairline)
+                VStack(spacing: 0) {
+                    ForEach(category.items) { item in
+                        HStack(spacing: DS.sm) {
+                            Toggle("", isOn: Binding(
+                                get: { model.isSelected(category, item) },
+                                set: { _ in model.toggle(category, item) }
+                            ))
+                            .toggleStyle(.checkbox)
+                            .labelsHidden()
+                            .padding(.leading, 22)
+                            Text(item.label)
+                                .font(.callout)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                            Spacer(minLength: DS.sm)
+                            Text(Fmt.bytes(Double(item.bytes)))
+                                .font(.system(size: 11.5, design: .monospaced))
+                                .foregroundStyle(.secondary)
+                                .monospacedDigit()
+                        }
+                        .padding(.horizontal, DS.md)
+                        .padding(.vertical, 5)
+                        .contentShape(Rectangle())
+                        .onTapGesture { model.toggle(category, item) }
+                    }
+                }
+                .padding(.vertical, DS.xs)
+            }
+        }
+    }
+
+    private var disclosureConsole: some View {
+        VStack(alignment: .leading, spacing: DS.sm) {
+            Button {
+                model.showConsole.toggle()
+            } label: {
+                HStack(spacing: DS.xs) {
+                    Image(systemName: model.showConsole ? "chevron.down" : "chevron.right")
+                        .font(.system(size: 9, weight: .semibold))
+                    Text(L("扫描日志", "Scan Log") + "（\(model.lines.count)）")
+                        .font(.caption)
+                }
+                .foregroundStyle(.secondary)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            if model.showConsole {
+                ConsoleView(lines: model.lines, height: 150, title: L("扫描输出", "Scan Output"))
+            }
+        }
+        .padding(.top, DS.xs)
+    }
+
+    // MARK: 完成
+
+    private var doneContent: some View {
+        VStack(alignment: .leading, spacing: DS.md) {
+            StatusBanner(kind: model.result?.success == true ? .success : .warning,
+                         title: model.statusLine,
+                         message: model.result?.success == true
+                            ? ((model.result?.trashedBytes ?? 0) > 0
+                                ? "已移入 Otter 回收站，可在「设置 → Otter 回收站」恢复；清空后释放磁盘。"
+                                : "已清理的项目不可恢复；菜单栏与 HUD 指标不受影响。")
+                            : "任务结束，但引擎返回了非成功状态，请查看执行日志。")
+            if let result = model.result, !result.output.isEmpty {
+                ConsoleView(lines: result.output.split(separator: "\n").suffix(80).map(String.init),
+                            height: 220, title: L("清理结果", "Result"))
+            }
+            HStack(spacing: DS.sm) {
+                Button(L("完成", "Done")) { model.finish() }
+                    .buttonStyle(.bordered)
+                Button(L("再次扫描", "Scan Again")) { model.scan() }
+                    .buttonStyle(.borderedProminent)
+                Spacer()
+            }
+            .padding(.top, DS.xs)
+        }
+    }
+
+    // MARK: 底栏
+
+    @ViewBuilder
+    private var bottomBar: some View {
+        if model.phase == .previewed, let plan = model.plan, !plan.categories.isEmpty {
+            BottomBar {
+                Text(L("已选 ", "Selected ") + "\(model.selectedCount()) " + L("项", "items")
+                     + " · " + L("预计释放 ", "Reclaim ") + Fmt.bytes(Double(model.selectedBytes())))
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                Spacer()
+                Text(L("原生引擎 · 按勾选执行", "Native engine · selected items only"))
+                    .font(.caption2)
+                    .foregroundStyle(.tertiary)
+                Button(L("清理…", "Clean…")) { ui.confirmRun = true }
+                    .buttonStyle(.borderedProminent)
+                    .tint(Color(nsColor: .systemRed))
+                    .disabled(model.isBusy)
+            }
+        } else if model.phase == .running {
+            BottomBar {
+                Text(model.statusLine)
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                Spacer()
+                Button(L("停止", "Stop")) { model.cancel() }
+                    .buttonStyle(.bordered)
+            }
         }
     }
 
@@ -438,213 +670,5 @@ struct CleanView: View {
         fmt.dateFormat = L10n.isEnglish ? "MMM d, HH:mm" : "M月d日 HH:mm"
         let when = fmt.string(from: Date(timeIntervalSince1970: at))
         return L("上次清理：", "Last clean: ") + "\(when) · " + L("处理 ", "") + Fmt.bytes(Double(Prefs.shared.lastCleanBytes))
-    }
-
-    private var previewContent: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            summaryCard
-
-            if let plan = model.plan, plan.categories.isEmpty {
-                EmptyStateView(icon: "leaf",
-                               title: L("没有可清理的项目", "Nothing to Clean"),
-                               message: L("扫描已完成，当前系统没有可清理的缓存、日志或临时文件。稍后可重新扫描。",
-               "Scan finished. No caches, logs or temporary files are currently cleanable."),
-                               actionTitle: "重新扫描") { model.scan() }
-                    .frame(minHeight: 240)
-            } else if let plan = model.plan {
-                categoryList(plan)
-                if !model.lines.isEmpty {
-                    disclosureConsole
-                }
-            }
-        }
-    }
-
-    private var summaryCard: some View {
-        PanelCard {
-            HStack(alignment: .center, spacing: 18) {
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(L("预计可释放", "Reclaimable"))
-                        .font(.system(size: 11)).foregroundStyle(.secondary)
-                    Text(Fmt.bytes(Double(model.displayBytes)))
-                        .font(.system(size: 28, weight: .bold, design: .rounded))
-                        .foregroundStyle(Color.accentColor)
-                        .monospacedDigit()
-                }
-                Divider().frame(height: 34)
-                StatChip(title: "分类", value: "\(model.plan?.categories.count ?? 0)", tint: .primary)
-                StatChip(title: "条目", value: "\(model.displayItemCount)", tint: .primary)
-                StatChip(title: "已勾选", value: "\(model.selectedCount()) 项", tint: .primary)
-                Spacer()
-                Button(model.allSelected ? L("取消全选", "Deselect All") : L("全选", "Select All")) { model.toggleAll() }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
-            }
-        }
-    }
-
-    private func categoryList(_ plan: CleanPlan) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                SubHeader(text: "清理分类", trailing: "共 \(plan.categories.count) 类")
-                Spacer()
-            }
-            VStack(spacing: 6) {
-                ForEach(plan.categories) { category in
-                    categoryCard(category)
-                }
-            }
-        }
-    }
-
-    private func categoryCard(_ category: CleanCategory) -> some View {
-        let expanded = model.expanded.contains(category.id)
-        return VStack(spacing: 0) {
-            HStack(spacing: 9) {
-                Toggle("", isOn: Binding(
-                    get: { model.isCategoryAllSelected(category) },
-                    set: { _ in model.toggleCategory(category) }
-                ))
-                .toggleStyle(.checkbox)
-                .labelsHidden()
-                .disabled(category.items.isEmpty)
-
-                Button {
-                    model.toggleExpanded(category)
-                } label: {
-                    Image(systemName: expanded ? "chevron.down" : "chevron.right")
-                        .font(.system(size: 9, weight: .bold))
-                        .foregroundStyle(.secondary)
-                        .frame(width: 12)
-                }
-                .buttonStyle(.plain)
-                .disabled(category.items.isEmpty)
-
-                Text(category.title).font(.system(size: 12, weight: .medium))
-                Text("\(category.items.count) \(L("项", "items"))")
-                    .font(.system(size: 10))
-                    .foregroundStyle(.tertiary)
-                Spacer()
-                if category.items.isEmpty {
-                    Text(L("无可清理", "Nothing to clean"))
-                        .font(.system(size: 10)).foregroundStyle(.tertiary)
-                } else {
-                    Text(Fmt.bytes(Double(category.bytes)))
-                        .font(.system(size: 12, weight: .semibold))
-                        .monospacedDigit()
-                        .foregroundStyle(model.isCategoryAllSelected(category) ? Color.primary : Color.secondary)
-                }
-            }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 9)
-            .contentShape(Rectangle())
-            .onTapGesture { if !category.items.isEmpty { model.toggleExpanded(category) } }
-
-            if expanded && !category.items.isEmpty {
-                Divider().padding(.horizontal, 12)
-                VStack(spacing: 0) {
-                    ForEach(category.items) { item in
-                        HStack(spacing: 9) {
-                            Toggle("", isOn: Binding(
-                                get: { model.isSelected(category, item) },
-                                set: { _ in model.toggle(category, item) }
-                            ))
-                            .toggleStyle(.checkbox)
-                            .labelsHidden()
-                            Text(item.label)
-                                .font(.system(size: 11.5))
-                                .foregroundStyle(.primary)
-                                .lineLimit(1)
-                                .truncationMode(.middle)
-                            Spacer(minLength: 8)
-                            Text(Fmt.bytes(Double(item.bytes)))
-                                .font(.system(size: 11, design: .monospaced))
-                                .foregroundStyle(.secondary)
-                        }
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 5)
-                        .contentShape(Rectangle())
-                        .onTapGesture { model.toggle(category, item) }
-                    }
-                }
-                .padding(.vertical, 4)
-            }
-        }
-        .background(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .fill(Color(nsColor: .controlBackgroundColor))
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .strokeBorder(Color.primary.opacity(0.06), lineWidth: 1)
-        )
-    }
-
-    private var disclosureConsole: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Button {
-                model.showConsole.toggle()
-            } label: {
-                HStack(spacing: 5) {
-                    Image(systemName: model.showConsole ? "chevron.down" : "chevron.right")
-                        .font(.system(size: 9, weight: .bold))
-                    Text(L("扫描日志", "Scan Log") + "（\(model.lines.count)）").font(.system(size: 11))
-                }
-                .foregroundStyle(.secondary)
-            }
-            .buttonStyle(.plain)
-            if model.showConsole {
-                ConsoleView(lines: model.lines, height: 150, title: "扫描输出")
-            }
-        }
-    }
-
-    private var doneContent: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            StatusBanner(kind: model.result?.success == true ? .success : .warning,
-                         title: model.statusLine,
-                         message: model.result?.success == true
-                            ? ((model.result?.trashedBytes ?? 0) > 0
-                                ? "已移入 Otter 回收站，可在「设置 → Otter 回收站」恢复；清空后释放磁盘。"
-                                : "已清理的项目不可恢复；菜单栏与 HUD 指标不受影响。")
-                            : "任务结束，但引擎返回了非成功状态，请查看执行日志。")
-            if let result = model.result, !result.output.isEmpty {
-                ConsoleView(lines: result.output.split(separator: "\n").suffix(80).map(String.init),
-                            height: 220, title: "清理结果")
-            }
-            HStack(spacing: 10) {
-                Button(L("完成", "Done")) { model.finish() }
-                    .buttonStyle(.bordered)
-                Button(L("再次扫描", "Scan Again")) { model.scan() }
-                    .buttonStyle(.borderedProminent)
-                Spacer()
-            }
-        }
-    }
-
-    @ViewBuilder
-    private var bottomBar: some View {
-        if model.phase == .previewed, let plan = model.plan, !plan.categories.isEmpty {
-            BottomBar {
-                Text("\(L("已选", "Selected")) \(model.selectedCount()) \(L("项", "items")) · \(L("预计释放", "Reclaim")) \(Fmt.bytes(Double(model.selectedBytes())))")
-                    .font(.system(size: 11.5))
-                    .foregroundStyle(.secondary)
-                Spacer()
-                Text(L("原生引擎 · 按勾选执行", "Native engine · selected items only"))
-                    .font(.system(size: 10))
-                    .foregroundStyle(.tertiary)
-                Button(L("清理…", "Clean…")) { ui.confirmRun = true }
-                    .buttonStyle(.borderedProminent)
-                    .tint(.red)
-                    .disabled(model.isBusy)
-            }
-        } else if model.phase == .running {
-            BottomBar {
-                Text(model.statusLine).font(.system(size: 11.5)).foregroundStyle(.secondary).lineLimit(1)
-                Spacer()
-                Button("停止") { model.cancel() }
-                    .buttonStyle(.bordered)
-            }
-        }
     }
 }
