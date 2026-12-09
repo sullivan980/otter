@@ -51,6 +51,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         statusBar = StatusBarController(state: state, hud: hud)
         statusBar.install()
 
+        writeBootLogIfRequested()
+
         state.openMainWindow = { [weak self] in self?.showMain(section: nil) }
         state.openMainSection = { [weak self] sec in self?.showMain(section: sec) }
 
@@ -71,6 +73,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 self?.showMain(section: env["OTTER_MAIN_SECTION"])
             }
         }
+    }
+
+    /// NF-06 打点：启动到菜单栏装配完成的耗时（ms）。仅 OTTER_BOOT_LOG 设置时写文件。
+    private func writeBootLogIfRequested() {
+        let path = ProcessInfo.processInfo.environment["OTTER_BOOT_LOG"] ?? ""
+        guard !path.isEmpty else { return }
+        let ms = Int(Date().timeIntervalSince(otterLaunchDate) * 1000)
+        try? "{\"boot_ms\":\(ms)}\n".write(toFile: path, atomically: true, encoding: .utf8)
     }
 
     private func showMain(section: String?) {

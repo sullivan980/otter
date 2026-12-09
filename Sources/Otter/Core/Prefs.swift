@@ -12,11 +12,9 @@ final class Prefs {
         case singleMetric         // cpu | mem | disk（保留兼容）
         case menuBarShowIcon       // 菜单栏是否显示獭图标（默认不显示）
         case menuBarStyle          // 菜单栏样式插件 id（默认 value）
-        case hudStyle             // 插件 id（0.4 起默认 n2）
         case launchAtLogin
         case menuBarOrder       // CSV: cpu,mem,disk,up,down
         case notificationsEnabled
-        case appTheme           // A | B | C | D | E（默认 E 水波玻璃）
         case updateFeedURL      // 更新源（https，GitHub API 或自定义 JSON）
         case alertsEnabled, alertCPU, alertMem, alertDisk, alertDuration, alertCooldown, language
         case lowDiskReminderEnabled, cleanReminderDays, lastLowDiskReminderAt, lastCleanReminderAt
@@ -50,19 +48,9 @@ final class Prefs {
         set { d.set(newValue, forKey: Key.menuBarStyle.rawValue) }
     }
 
-    var hudStyle: String {
-        get { d.string(forKey: Key.hudStyle.rawValue) ?? "n2" }
-        set { d.set(newValue, forKey: Key.hudStyle.rawValue) }
-    }
     var launchAtLogin: Bool { get { bool(.launchAtLogin, default: false) } set { d.set(newValue, forKey: Key.launchAtLogin.rawValue) } }
 
     var notificationsEnabled: Bool { get { bool(.notificationsEnabled, default: true) } set { d.set(newValue, forKey: Key.notificationsEnabled.rawValue) } }
-
-    /// 主题（A–E），默认 E 水波玻璃。
-    var appTheme: String {
-        get { d.string(forKey: Key.appTheme.rawValue) ?? "E" }
-        set { d.set(newValue, forKey: Key.appTheme.rawValue) }
-    }
 
     var alertsEnabled: Bool { get { bool(.alertsEnabled, default: false) } set { d.set(newValue, forKey: Key.alertsEnabled.rawValue) } }
     var alertCPU: Double { get { d.object(forKey: Key.alertCPU.rawValue) == nil ? 90 : d.double(forKey: Key.alertCPU.rawValue) } set { d.set(newValue, forKey: Key.alertCPU.rawValue) } }

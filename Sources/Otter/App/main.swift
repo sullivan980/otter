@@ -1,5 +1,8 @@
 import AppKit
 
+/// 进程启动时刻：供 OTTER_BOOT_LOG 打点（启动到菜单栏就绪的耗时，NF-06）。
+let otterLaunchDate = Date()
+
 // 支持命令行快照：
 //   Otter --snapshot        输出 JSON
 //   Otter --snapshot-text   输出一行中文
@@ -11,7 +14,8 @@ if cliArgs.contains("--snapshot") || cliArgs.contains("--snapshot-text") {
     usleep(600_000)
     let m = sampler.sample(includeProcesses: false, includeNetwork: true)
     if cliArgs.contains("--snapshot-text") {
-        print("CPU \(Fmt.percent(m.cpuPercent)) · 内存 \(Fmt.percent(m.memUsedPercent)) · 磁盘 \(Fmt.percent(m.diskUsedPercent)) · ↑\(Fmt.rate(m.upBytesPerSec)) ↓\(Fmt.rate(m.downBytesPerSec))")
+        print(L("CPU \(Fmt.percent(m.cpuPercent)) · 内存 \(Fmt.percent(m.memUsedPercent)) · 磁盘 \(Fmt.percent(m.diskUsedPercent)) · ↑\(Fmt.rate(m.upBytesPerSec)) ↓\(Fmt.rate(m.downBytesPerSec))",
+                "CPU \(Fmt.percent(m.cpuPercent)) · Memory \(Fmt.percent(m.memUsedPercent)) · Disk \(Fmt.percent(m.diskUsedPercent)) · ↑\(Fmt.rate(m.upBytesPerSec)) ↓\(Fmt.rate(m.downBytesPerSec))"))
     } else {
         let dict: [String: Any] = [
             "cpu": m.cpuPercent, "memory": m.memUsedPercent, "disk": m.diskUsedPercent,
