@@ -66,6 +66,8 @@ final class HUDWindowController {
 
     func show(relativeTo button: NSStatusBarButton?) {
         anchorButton = button
+        // D6：面板打开期间才订阅热压力变化通知（事件驱动，无轮询）。
+        ThermalMonitor.shared.start()
         // 截图/验收钩子：OTTER_HUD_SCREEN=main 时把面板固定到主显示器，
         // 避免多显示器（菜单栏在副屏）时面板出现在副屏导致截图取不到。
         let forceMain = ProcessInfo.processInfo.environment["OTTER_HUD_SCREEN"] == "main"
@@ -106,6 +108,8 @@ final class HUDWindowController {
 
     func hide() {
         removeMonitors()
+        // 收起即退订热压力通知，空闲期零常驻。
+        ThermalMonitor.shared.stop()
         state.hudVisible = false
         guard let p = panel, p.isVisible else {
             panel?.contentView = nil

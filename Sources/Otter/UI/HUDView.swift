@@ -6,6 +6,8 @@ import SwiftUI
 struct HUDView: View {
     @ObservedObject var state: AppState
     @ObservedObject private var shell = ShellState.shared
+    /// 热压力：事件驱动（打开面板时订阅），nominal 不展示。
+    @ObservedObject private var thermal = ThermalMonitor.shared
 
     private var m: SystemMetrics { state.metrics }
 
@@ -19,6 +21,7 @@ struct HUDView: View {
                 cpuCard
                 memoryCard
                 diskAndNetRow
+                systemStrip
                 processesCard
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
@@ -174,6 +177,46 @@ struct HUDView: View {
             MetricValue(text: value, size: 12)
             Spacer(minLength: 0)
         }
+    }
+
+    // MARK: - 系统状态条（热压力；D7 起同条显示电池健康）
+
+    /// 只在「热压力非 nominal」或「有电池信息」时出现，避免常态多占一行。
+    @ViewBuilder
+    private var systemStrip: some View {
+        if thermal.severity != nil {
+            HStack(spacing: DS.xs) {
+                if let severity = thermal.severity {
+                    systemBadge(icon: "thermometer.sun.fill",
+                                text: severity.label,
+                                tint: severityTint(severity),
+                                help: L("系统热压力等级：轻度 / 偏高 / 临界",
+                                        "System thermal pressure: fair / high / critical"))
+                }
+                Spacer(minLength: 0)
+            }
+        }
+    }
+
+    /// 系统状态小胶囊（图标 + 文案，语义色，深浅色自适应）。
+    private func systemBadge(icon: String, text: String, tint: Color, help: String) -> some View {
+        HStack(spacing: 4) {
+            Image(systemName: icon)
+                .font(.system(size: 9, weight: .semibold))
+            Text(text)
+                .font(.system(size: 10, weight: .medium))
+                .monospacedDigit()
+                .lineLimit(1)
+        }
+        .foregroundStyle(tint)
+        .padding(.horizontal, DS.sm)
+        .padding(.vertical, 3)
+        .background(tint.opacity(0.12), in: Capsule())
+        .help(help)
+    }
+
+    private func severityTint(_ severity: ThermalMonitor.Severity) -> Color {
+        severity.isCritical ? Color(nsColor: .systemRed) : Color(nsColor: .systemOrange)
     }
 
     // MARK: - TOP 进程
