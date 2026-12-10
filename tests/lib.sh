@@ -150,6 +150,12 @@ text = {
     "autoScan": "OTTER_AUTO_SCAN",
     "selftest": "OTTER_SELFTEST",
     "selftestOut": "OTTER_SELFTEST_OUT",
+    "appearance": "OTTER_APPEARANCE",
+    "diskPath": "OTTER_DISK_PATH",
+    "indexPath": "OTTER_DISK_INDEX_PATH",
+    "trendPath": "OTTER_TREND_PATH",
+    "autoDrill": "OTTER_DISK_AUTO_DRILL",
+    "diskIndex": "OTTER_DISK_INDEX",
 }
 try:
     obj = json.loads(sys.argv[1])
