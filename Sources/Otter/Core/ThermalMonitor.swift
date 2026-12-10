@@ -65,6 +65,15 @@ final class ThermalMonitor: ObservableObject {
             }
         }
 
+        /// 标题栏用的短文案（完整文案见 label / tooltip）。
+        var shortLabel: String {
+            switch self {
+            case .fair: return L("轻度", "Fair")
+            case .serious: return L("偏高", "High")
+            case .critical: return L("临界", "Critical")
+            }
+        }
+
         /// serious / critical 用危险色，fair 用警示色。
         var isCritical: Bool { self != .fair }
     }

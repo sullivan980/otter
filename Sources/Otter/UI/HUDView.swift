@@ -23,7 +23,6 @@ struct HUDView: View {
                 cpuCard
                 memoryCard
                 diskAndNetRow
-                systemStrip
                 processesCard
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
@@ -64,8 +63,25 @@ struct HUDView: View {
             .padding(.horizontal, 7)
             .padding(.vertical, 2)
             .background(DS.fill, in: Capsule())
-            Spacer()
-            if m.uptime > 0 {
+            // 热压力：只在非 nominal 时出现（短文案 + 语义色，完整说明在 tooltip）。
+            if let severity = thermal.severity {
+                HStack(spacing: 3) {
+                    Image(systemName: "thermometer.sun.fill")
+                        .font(.system(size: 8.5, weight: .semibold))
+                    Text(severity.shortLabel)
+                        .font(.system(size: 10, weight: .medium))
+                }
+                .foregroundStyle(severityTint(severity))
+                .padding(.horizontal, 6)
+                .padding(.vertical, 2)
+                .background(severityTint(severity).opacity(0.14), in: Capsule())
+                .help(severity.label + L("：系统热压力等级（轻度 / 偏高 / 临界）",
+                                         ": system thermal pressure (fair / high / critical)"))
+            }
+            Spacer(minLength: DS.xs)
+            // 电池健康：在标题栏一行内展示，避免额外占一行把底栏顶出面板。
+            batteryHeaderChip
+            if battery.info == nil, m.uptime > 0 {
                 Text(Fmt.uptime(m.uptime))
                     .font(.caption2)
                     .monospacedDigit()
@@ -181,45 +197,26 @@ struct HUDView: View {
         }
     }
 
-    // MARK: - 系统状态条（热压力；D7 起同条显示电池健康）
+    // MARK: - 电池 / 热压力（都塞进标题栏，不另占一行）
 
-    /// 只在「热压力非 nominal」或「有电池信息」时出现，避免常态多占一行。
+    /// 电池健康：图标 + 循环次数 + 最大容量（状态用图标与 tooltip 表达）。
     @ViewBuilder
-    private var systemStrip: some View {
-        if thermal.severity != nil || battery.info != nil {
-            HStack(spacing: DS.xs) {
-                if let severity = thermal.severity {
-                    systemBadge(icon: "thermometer.sun.fill",
-                                text: severity.label,
-                                tint: severityTint(severity),
-                                help: L("系统热压力等级：轻度 / 偏高 / 临界",
-                                        "System thermal pressure: fair / high / critical"))
-                }
-                batteryBadge
-                Spacer(minLength: 0)
-            }
-        }
-    }
-
-    /// 电池健康（循环次数 / 最大容量 / 温度 / 充电状态）；台式机无电池时整块不出现。
-    @ViewBuilder
-    private var batteryBadge: some View {
+    private var batteryHeaderChip: some View {
         if let info = battery.info {
-            HStack(spacing: 4) {
+            HStack(spacing: 3) {
                 Image(systemName: batteryIcon(info))
                     .font(.system(size: 9, weight: .semibold))
-                Text(batteryText(info))
+                Text(batteryShortText(info))
                     .font(.system(size: 10, weight: .medium))
                     .monospacedDigit()
                     .lineLimit(1)
                     .minimumScaleFactor(0.85)
             }
             .foregroundStyle(.secondary)
-            .padding(.horizontal, DS.sm)
-            .padding(.vertical, 3)
+            .padding(.horizontal, 6)
+            .padding(.vertical, 2)
             .background(DS.fill, in: Capsule())
-            .help(L("电池健康：循环次数、最大容量、温度与充电状态（打开面板时读取一次）",
-                    "Battery health: cycle count, max capacity, temperature and charging state (read once when the panel opens)"))
+            .help(batteryHelp(info))
         }
     }
 
@@ -229,39 +226,36 @@ struct HUDView: View {
         return "battery.75"
     }
 
-    private func batteryText(_ info: BatteryInfo) -> String {
-        var parts: [String] = [L("循环 \(info.cycleCount)", "\(info.cycleCount) cycles")]
+    /// 标题栏空间有限：只放「循环 · 容量」，温度与充电状态放 tooltip。
+    private func batteryShortText(_ info: BatteryInfo) -> String {
+        var parts: [String] = [L("\(info.cycleCount) 循环", "\(info.cycleCount) cyc")]
         if let percent = info.maxCapacityPercent {
-            parts.append(L("容量 \(Int(percent.rounded()))%", "\(Int(percent.rounded()))%"))
+            parts.append("\(Int(percent.rounded()))%")
+        }
+        if info.isCharging {
+            parts.append(L("充电中", "Charging"))
+        }
+        return parts.joined(separator: " · ")
+    }
+
+    /// tooltip：循环次数 / 最大容量 / 温度 / 充电状态（按需读取一次）。
+    private func batteryHelp(_ info: BatteryInfo) -> String {
+        var parts: [String] = [L("电池健康", "Battery health"),
+                               L("循环 \(info.cycleCount) 次", "\(info.cycleCount) cycles")]
+        if let percent = info.maxCapacityPercent {
+            parts.append(L("最大容量 \(Int(percent.rounded()))%", "max capacity \(Int(percent.rounded()))%"))
         }
         if let temperature = info.temperatureCelsius {
             parts.append(String(format: "%.1f℃", temperature))
         }
         if info.isCharging {
-            parts.append(L("充电中", "Charging"))
+            parts.append(L("充电中", "charging"))
         } else if info.isPluggedIn {
-            parts.append(L("已接电源", "Plugged in"))
+            parts.append(L("已接电源", "plugged in"))
         } else {
-            parts.append(L("用电池", "On battery"))
+            parts.append(L("使用电池", "on battery"))
         }
         return parts.joined(separator: " · ")
-    }
-
-    /// 系统状态小胶囊（图标 + 文案，语义色，深浅色自适应）。
-    private func systemBadge(icon: String, text: String, tint: Color, help: String) -> some View {
-        HStack(spacing: 4) {
-            Image(systemName: icon)
-                .font(.system(size: 9, weight: .semibold))
-            Text(text)
-                .font(.system(size: 10, weight: .medium))
-                .monospacedDigit()
-                .lineLimit(1)
-        }
-        .foregroundStyle(tint)
-        .padding(.horizontal, DS.sm)
-        .padding(.vertical, 3)
-        .background(tint.opacity(0.12), in: Capsule())
-        .help(help)
     }
 
     private func severityTint(_ severity: ThermalMonitor.Severity) -> Color {
