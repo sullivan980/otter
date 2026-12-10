@@ -27,6 +27,7 @@ SRC=$(find "$ROOT/Sources" -name "*.swift" | sort)
 TARGET="${OTTER_TARGET:-$(uname -m)-apple-macos13.0}"
 swiftc -O -sdk "$SDK" -target "$TARGET" -module-cache-path "$CACHE" \
   -framework AppKit -framework SwiftUI -framework ServiceManagement -framework UserNotifications \
+  -framework IOKit \
   $SRC -o "$STAGE/Contents/MacOS/Otter"
 
 cp "$ROOT/Resources/Info.plist" "$STAGE/Contents/Info.plist"

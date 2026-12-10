@@ -8,6 +8,8 @@ struct HUDView: View {
     @ObservedObject private var shell = ShellState.shared
     /// 热压力：事件驱动（打开面板时订阅），nominal 不展示。
     @ObservedObject private var thermal = ThermalMonitor.shared
+    /// 电池健康：只在面板打开时读一次（BatteryMonitor.refresh），不进采样循环。
+    @ObservedObject private var battery = BatteryMonitor.shared
 
     private var m: SystemMetrics { state.metrics }
 
@@ -184,7 +186,7 @@ struct HUDView: View {
     /// 只在「热压力非 nominal」或「有电池信息」时出现，避免常态多占一行。
     @ViewBuilder
     private var systemStrip: some View {
-        if thermal.severity != nil {
+        if thermal.severity != nil || battery.info != nil {
             HStack(spacing: DS.xs) {
                 if let severity = thermal.severity {
                     systemBadge(icon: "thermometer.sun.fill",
@@ -193,9 +195,56 @@ struct HUDView: View {
                                 help: L("系统热压力等级：轻度 / 偏高 / 临界",
                                         "System thermal pressure: fair / high / critical"))
                 }
+                batteryBadge
                 Spacer(minLength: 0)
             }
         }
+    }
+
+    /// 电池健康（循环次数 / 最大容量 / 温度 / 充电状态）；台式机无电池时整块不出现。
+    @ViewBuilder
+    private var batteryBadge: some View {
+        if let info = battery.info {
+            HStack(spacing: 4) {
+                Image(systemName: batteryIcon(info))
+                    .font(.system(size: 9, weight: .semibold))
+                Text(batteryText(info))
+                    .font(.system(size: 10, weight: .medium))
+                    .monospacedDigit()
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.85)
+            }
+            .foregroundStyle(.secondary)
+            .padding(.horizontal, DS.sm)
+            .padding(.vertical, 3)
+            .background(DS.fill, in: Capsule())
+            .help(L("电池健康：循环次数、最大容量、温度与充电状态（打开面板时读取一次）",
+                    "Battery health: cycle count, max capacity, temperature and charging state (read once when the panel opens)"))
+        }
+    }
+
+    private func batteryIcon(_ info: BatteryInfo) -> String {
+        if info.isCharging { return "battery.100.bolt" }
+        if info.isPluggedIn { return "powerplug" }
+        return "battery.75"
+    }
+
+    private func batteryText(_ info: BatteryInfo) -> String {
+        var parts: [String] = [L("循环 \(info.cycleCount)", "\(info.cycleCount) cycles")]
+        if let percent = info.maxCapacityPercent {
+            parts.append(L("容量 \(Int(percent.rounded()))%", "\(Int(percent.rounded()))%"))
+        }
+        if let temperature = info.temperatureCelsius {
+            parts.append(String(format: "%.1f℃", temperature))
+        }
+        if info.isCharging {
+            parts.append(L("充电中", "Charging"))
+        } else if info.isPluggedIn {
+            parts.append(L("已接电源", "Plugged in"))
+        } else {
+            parts.append(L("用电池", "On battery"))
+        }
+        return parts.joined(separator: " · ")
     }
 
     /// 系统状态小胶囊（图标 + 文案，语义色，深浅色自适应）。

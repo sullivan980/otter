@@ -70,6 +70,8 @@ func runSelfTest(mode: String) {
         runSelfTestOrphansFixture()
     case "alerts":
         runSelfTestAlerts()
+    case "battery":
+        emitSelfTestRawJSON(BatteryService.selfTestJSON())
     default:
         emitSelfTestJSON(["mode": mode, "ok": false, "error": "未知自测模式"])
     }

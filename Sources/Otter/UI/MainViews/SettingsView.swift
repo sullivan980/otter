@@ -5,6 +5,8 @@ import AppKit
 struct SettingsView: View {
     @ObservedObject var state: AppState
     @ObservedObject private var whitelist = WhitelistStore.shared
+    /// 电池：设置页出现时读一次（不是轮询）；无电池时不显示该分组。
+    @ObservedObject private var battery = BatteryMonitor.shared
 
     @State private var sampleInterval: Double = Prefs.shared.sampleInterval
     @State private var showCPU: Bool = Prefs.shared.showCPU
@@ -35,11 +37,36 @@ struct SettingsView: View {
                     monitoringGroup
                     alertsGroup
                     generalGroup
+                    batteryGroup
                     whitelistGroup
                     aboutGroup
                 }
                 .padding(.horizontal, DS.pageInset)
                 .padding(.bottom, DS.xl)
+            }
+        }
+        .onAppear { battery.refresh() }
+    }
+
+    // MARK: - 电池（按需读取一次，无电池则整组隐藏）
+
+    @ViewBuilder
+    private var batteryGroup: some View {
+        if let info = battery.info {
+            settingsGroup(L("电池", "Battery")) {
+                HStack(alignment: .firstTextBaseline, spacing: DS.xl) {
+                    StatChip(title: L("循环次数", "Cycle Count"), value: "\(info.cycleCount)")
+                    StatChip(title: L("最大容量", "Max Capacity"),
+                             value: info.maxCapacityPercent.map { "\(Int($0.rounded()))%" } ?? "—")
+                    StatChip(title: L("温度", "Temperature"),
+                             value: info.temperatureCelsius.map { String(format: "%.1f℃", $0) } ?? "—")
+                    StatChip(title: L("状态", "Status"),
+                             value: info.isCharging ? L("充电中", "Charging")
+                                 : (info.isPluggedIn ? L("已接电源", "Plugged in") : L("用电池", "On battery")))
+                    Spacer(minLength: 0)
+                }
+                .frame(minHeight: 26)
+                .padding(.vertical, 4)
             }
         }
     }

@@ -68,6 +68,8 @@ final class HUDWindowController {
         anchorButton = button
         // D6：面板打开期间才订阅热压力变化通知（事件驱动，无轮询）。
         ThermalMonitor.shared.start()
+        // D7：面板打开时读一次电池健康（不常驻、不进采样循环）。
+        BatteryMonitor.shared.refresh()
         // 截图/验收钩子：OTTER_HUD_SCREEN=main 时把面板固定到主显示器，
         // 避免多显示器（菜单栏在副屏）时面板出现在副屏导致截图取不到。
         let forceMain = ProcessInfo.processInfo.environment["OTTER_HUD_SCREEN"] == "main"
