@@ -66,11 +66,18 @@ final class HUDWindowController {
 
     func show(relativeTo button: NSStatusBarButton?) {
         anchorButton = button
-        guard let screen = button?.window?.screen ?? NSScreen.main ?? NSScreen.screens.first else { return }
+        // 截图/验收钩子：OTTER_HUD_SCREEN=main 时把面板固定到主显示器，
+        // 避免多显示器（菜单栏在副屏）时面板出现在副屏导致截图取不到。
+        let forceMain = ProcessInfo.processInfo.environment["OTTER_HUD_SCREEN"] == "main"
+        let anchorScreen = forceMain ? NSScreen.screens.first : (button?.window?.screen ?? NSScreen.main)
+        guard let screen = anchorScreen ?? NSScreen.main ?? NSScreen.screens.first else { return }
         let p = ensurePanel()
-        if p.contentView == nil {
+        // 注意：NSPanel 在 orderFront 之前就可能已经带一个默认 contentView（普通 NSView），
+        // 只判断 `contentView == nil` 会让首次打开时面板空白（实测：contentView 是 0 子视图的
+        // NSView，SwiftUI 树从未装上）。这里按「是否是我们的 hosting view」判断。
+        if !(p.contentView is NSHostingView<HUDView>) {
             let s = state
-            p.contentView = NSHostingView(rootView: HUDView(state: s, onAction: { [weak self] section in
+            let host = NSHostingView(rootView: HUDView(state: s, onAction: { [weak self] section in
                 self?.hide()
                 DispatchQueue.main.async {
                     if let section = section {
@@ -80,6 +87,9 @@ final class HUDWindowController {
                     }
                 }
             }))
+            host.autoresizingMask = [.width, .height]
+            host.frame = NSRect(origin: .zero, size: Self.size)
+            p.contentView = host
         }
         position(panel: p, on: screen, anchor: button)
         p.alphaValue = 0

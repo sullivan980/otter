@@ -66,6 +66,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if env["OTTER_SHOW_HUD"] != nil {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
                 self?.statusBar.showHUD()
+                // 截图/验收钩子：把 HUD 提到最前，避免其它应用窗口盖住面板导致截图取不到内容。
+                if env["OTTER_HUD_SCREEN"] == "main" { NSApp.activate(ignoringOtherApps: true) }
             }
         }
         if env["OTTER_SHOW_MAIN"] != nil {
