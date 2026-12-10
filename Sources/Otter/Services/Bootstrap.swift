@@ -46,7 +46,8 @@ private func importLaunchEnvironmentArguments() {
 // - disk-fixture：/tmp fixture 覆盖稀疏文件、硬链接、符号链接，断言只按实际占用统计；
 // - disk-scan：扫描 OTTER_DISK_PATH（默认用户主目录）并输出总量 + 前 10 项；
 // - uninstall：列出真实应用并扫描第一个应用的关联残留；
-// - uninstall-fixture：在 /tmp 自建假 app + 假 home 残留，验证「枚举 → 扫描 → 移入废纸篓」。
+// - uninstall-fixture：在 /tmp 自建假 app + 假 home 残留，验证「枚举 → 扫描 → 移入废纸篓」；
+// - orphans-fixture：在 /tmp 自建假 home 三类目录（可匹配 / 不可匹配 / 系统前缀），验证孤儿分级。
 
 func runSelfTest(mode: String) {
     switch mode {
@@ -65,6 +66,8 @@ func runSelfTest(mode: String) {
         runSelfTestUninstall()
     case "uninstall-fixture":
         runSelfTestUninstallFixture()
+    case "orphans-fixture":
+        runSelfTestOrphansFixture()
     default:
         emitSelfTestJSON(["mode": mode, "ok": false, "error": "未知自测模式"])
     }
@@ -299,6 +302,122 @@ private func runSelfTestUninstallFixture() {
         "trashed": trashedCount,
         "appGone": appGone,
         "error": trashError ?? "",
+    ])
+}
+
+// MARK: - orphans-fixture（只读：只写 /tmp 自建 fixture）
+
+/// 在 /tmp 造一个假 home + 假应用目录，覆盖三类条目：
+///   1) 可匹配（bundleId / 名称 / Group Containers TeamID 前缀）→ 必须被排除；
+///   2) 不可匹配（无任何已装应用对应）→ 高置信度；
+///   3) 系统前缀（com.apple.* / org.cups.*）→ 低置信度、默认不勾选。
+private func runSelfTestOrphansFixture() {
+    let fm = FileManager.default
+    let root = "/tmp/otter-orphans-fixture"
+    try? fm.removeItem(atPath: root)
+    let appsDir = root + "/Applications"
+    let home = root + "/home"
+    let library = home + "/Library"
+
+    func makeFile(_ path: String, bytes: Int) {
+        try? fm.createDirectory(atPath: (path as NSString).deletingLastPathComponent, withIntermediateDirectories: true)
+        if path.hasSuffix(".plist") {
+            fm.createFile(atPath: path, contents: Data("<?xml version=\"1.0\"?><plist><dict/></plist>".utf8))
+        } else {
+            try? fm.createDirectory(atPath: path, withIntermediateDirectories: true)
+            fm.createFile(atPath: path + "/payload.bin", contents: Data(count: bytes))
+        }
+    }
+
+    // 假应用：Ghostly.app / com.otter.selftest.installed
+    let appPath = appsDir + "/Ghostly.app"
+    makeFile(appPath + "/Contents/MacOS/Ghostly", bytes: 0)
+    let plist: [String: Any] = [
+        "CFBundleIdentifier": "com.otter.selftest.installed",
+        "CFBundleName": "Ghostly",
+        "CFBundleExecutable": "Ghostly",
+        "CFBundlePackageType": "APPL",
+        "CFBundleShortVersionString": "1.0",
+    ]
+    if let data = try? PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0) {
+        fm.createFile(atPath: appPath + "/Contents/Info.plist", contents: data)
+    }
+
+    // 1) 可匹配：bundleId / 名称 / TeamID+group 前缀
+    makeFile(library + "/Caches/com.otter.selftest.installed", bytes: 120_000)
+    makeFile(library + "/Application Support/Ghostly", bytes: 60_000)
+    makeFile(library + "/Group Containers/ABCD123456.group.com.otter.selftest.installed", bytes: 2_000)
+    // 2) 不可匹配：高置信度
+    makeFile(library + "/Caches/com.example.ghostapp", bytes: 200_000)
+    makeFile(library + "/Logs/legacy-tool-runner", bytes: 30_000)
+    makeFile(library + "/Saved Application State/com.example.ghostapp.savedState", bytes: 10_000)
+    // 3) 系统前缀：低置信度
+    makeFile(library + "/Caches/com.apple.Safari", bytes: 40_000)
+    makeFile(library + "/LaunchAgents/org.cups.cupsd.plist", bytes: 0)
+
+    UninstallService.testHome = home
+    UninstallService.testAppDirectories = [appsDir]
+    defer {
+        UninstallService.testHome = nil
+        UninstallService.testAppDirectories = nil
+    }
+
+    let scanner = OrphanScanner()
+    scanner.callbackQueue = DispatchQueue(label: "com.ottermac.selftest.orphans", qos: .userInitiated)
+    let started = Date()
+    guard let scanned = waitForAsync(timeout: 120, { done in
+        scanner.scan(completion: { done($0) })
+    }) else {
+        emitSelfTestJSON(["mode": "orphans-fixture", "ok": false, "error": "孤儿扫描超时（120s）"])
+        return
+    }
+    let duration = Int(Date().timeIntervalSince(started) * 1000)
+    guard case .success(let scan) = scanned else {
+        var message = "扫描失败"
+        if case .failure(let error) = scanned { message = error.localizedDescription }
+        emitSelfTestJSON(["mode": "orphans-fixture", "ok": false, "error": message, "duration_ms": duration])
+        return
+    }
+
+    let highNames = scan.high.map { ($0.path as NSString).lastPathComponent }.sorted()
+    let lowNames = scan.low.map { ($0.path as NSString).lastPathComponent }.sorted()
+    let expectedHigh = ["com.example.ghostapp", "com.example.ghostapp.savedState", "legacy-tool-runner"]
+    let expectedLow = ["com.apple.Safari", "org.cups.cupsd.plist"]
+    let matchedExcluded = !scan.items.contains { item in
+        let name = (item.path as NSString).lastPathComponent
+        return name.contains("com.otter.selftest.installed") || name == "Ghostly"
+    }
+    let allBytesPositive = scan.items.allSatisfy { $0.bytes > 0 }
+    let defaultSelection = OrphanViewModel.defaultSelection(scan)
+    let defaultSelectionHighOnly = defaultSelection == Set(scan.high.map { $0.id })
+        && !scan.low.contains { defaultSelection.contains($0.id) }
+    let allUnderFixtureHome = scan.items.allSatisfy { $0.path.hasPrefix(home) }
+    let ok = highNames == expectedHigh
+        && lowNames == expectedLow
+        && matchedExcluded
+        && allBytesPositive
+        && defaultSelectionHighOnly
+        && allUnderFixtureHome
+        && scan.installedApps == 1
+
+    emitSelfTestJSON([
+        "mode": "orphans-fixture",
+        "ok": ok,
+        "high": highNames,
+        "low": lowNames,
+        "highCount": scan.high.count,
+        "lowCount": scan.low.count,
+        "installedApps": scan.installedApps,
+        "scannedDirs": scan.scannedDirs,
+        "totalBytes": scan.totalBytes,
+        "highBytes": scan.highBytes,
+        "lowBytes": scan.lowBytes,
+        "matchedExcluded": matchedExcluded,
+        "defaultSelectionHighOnly": defaultSelectionHighOnly,
+        "allBytesPositive": allBytesPositive,
+        "allUnderFixtureHome": allUnderFixtureHome,
+        "usedSystemPrefixRule": scan.usedSystemPrefixRule,
+        "duration_ms": duration,
     ])
 }
 

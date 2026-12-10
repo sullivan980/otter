@@ -3,7 +3,7 @@
 set -o pipefail
 DIR="$(cd "$(dirname "$0")" && pwd)"
 
-LIST="test_selftest_metrics.sh test_selftest_clean.sh test_selftest_uninstall.sh test_selftest_uninstall_fixture.sh test_menubar.sh test_selftest_disk.sh test_error_paths.sh"
+LIST="test_selftest_metrics.sh test_selftest_clean.sh test_selftest_uninstall.sh test_selftest_uninstall_fixture.sh test_menubar.sh test_selftest_disk.sh test_selftest_orphans.sh test_error_paths.sh"
 if [ "$#" -gt 0 ]; then LIST="$*"; fi
 
 PASSED=0

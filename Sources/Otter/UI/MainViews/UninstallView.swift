@@ -522,42 +522,94 @@ final class UninstallViewModel: ObservableObject {
 // 局部 UI 状态放 ObservableObject（本机无 SwiftUIMacros，不能把 @State 宏用在属性上以外的场景）。
 final class UninstallUIState: ObservableObject {
     @Published var confirmTrash = false
+    /// 分区内子页：应用卸载 / 疑似孤儿残留（不新增第 5 分区）。
+    @Published var tab: UninstallTab = .apps
+}
+
+/// 卸载分区内的两个子页。
+enum UninstallTab: String, CaseIterable, Identifiable {
+    case apps
+    case orphans
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .apps: return L("应用", "Apps")
+        case .orphans: return L("疑似残留", "Orphans")
+        }
+    }
 }
 
 struct UninstallView: View {
     @ObservedObject var model: UninstallViewModel
     @StateObject private var ui = UninstallUIState()
+    @StateObject private var orphans = OrphanViewModel()
 
     var body: some View {
         VStack(spacing: 0) {
-            SectionHeader(title: L("卸载", "Uninstall"),
-                          subtitle: L("移除应用本体与残留文件；默认移入系统废纸篓，可随时还原。",
-                                      "Remove apps and leftovers. Items go to Trash by default and can be restored.")) {
+            SectionHeader(title: L("卸载", "Uninstall"), subtitle: subtitle) {
                 HStack(spacing: DS.sm) {
-                    if model.isBusy {
+                    if ui.tab == .apps && model.isBusy {
                         ProgressView().controlSize(.small)
                     }
-                    Button(model.hasLoadedApps ? L("重新扫描", "Rescan") : L("扫描应用", "Scan Apps")) {
-                        model.scanApps()
+                    if ui.tab == .orphans && orphans.isBusy {
+                        ProgressView().controlSize(.small)
                     }
-                    .buttonStyle(.borderedProminent)
-                    .disabled(model.isBusy || !model.serviceReady)
+                    Picker("", selection: $ui.tab) {
+                        ForEach(UninstallTab.allCases) { tab in
+                            Text(tab.title).tag(tab)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                    .frame(width: 168)
+                    .help(L("切换「应用卸载」与「疑似残留」", "Switch between apps and suspected leftovers"))
+                    if ui.tab == .apps {
+                        Button(model.hasLoadedApps ? L("重新扫描", "Rescan") : L("扫描应用", "Scan Apps")) {
+                            model.scanApps()
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .disabled(model.isBusy || !model.serviceReady)
+                    } else {
+                        Button(orphans.isScanning ? L("扫描中…", "Scanning…") : (orphans.hasScanned ? L("重新扫描", "Rescan") : L("扫描疑似残留", "Scan for Orphans"))) {
+                            orphans.scanOrphans()
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .disabled(orphans.isBusy)
+                    }
                 }
             }
 
-            if !model.serviceReady {
+            if !model.serviceReady && ui.tab == .apps {
                 ServiceUnavailableView(section: L("卸载", "Uninstall")) { model.retryService() }
-            } else {
+            } else if ui.tab == .apps {
                 content
+            } else {
+                OrphanPane(model: orphans)
             }
         }
         .onAppear { model.autoScanIfRequested() }
-        .onDisappear { model.leaveSection() }
+        .onDisappear {
+            model.leaveSection()
+            orphans.leaveSection()
+        }
         .alert(L("确认移入废纸篓？", "Move to Trash?"), isPresented: $ui.confirmTrash) {
             Button(L("取消", "Cancel"), role: .cancel) {}
             Button(L("移入废纸篓", "Move to Trash"), role: .destructive) { model.trashSelected() }
         } message: {
             Text(model.confirmMessage)
+        }
+    }
+
+    private var subtitle: String {
+        switch ui.tab {
+        case .apps:
+            return L("移除应用本体与残留文件；默认移入系统废纸篓，可随时还原。",
+                     "Remove apps and leftovers. Items go to Trash by default and can be restored.")
+        case .orphans:
+            return L("反向查找 ~/Library 中匹配不到任何已装应用的条目；高置信度默认勾选，系统前缀单独警示。",
+                     "Find ~/Library folders that match no installed app. High-confidence items are pre-selected; system prefixes are warned separately.")
         }
     }
 
@@ -1110,7 +1162,7 @@ private struct UninstallSearchField: View {
     }
 }
 
-private struct UninstallKindTag: View {
+struct UninstallKindTag: View {
     let text: String
     let tint: Color
 
