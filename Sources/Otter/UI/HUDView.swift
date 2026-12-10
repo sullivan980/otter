@@ -5,7 +5,10 @@ import SwiftUI
 /// 外观全部走系统材质与语义色：popover 材质打底、内容面卡片化、深浅色自动适配。
 struct HUDView: View {
     @ObservedObject var state: AppState
-    @ObservedObject private var shell = ShellState.shared
+    /// 注意：这里不把 ShellState 作为 @ObservedObject。趋势历史每次采样都会 @Published，
+    /// 与 state.metrics 同一 tick 触发一次重复的 body 求值；直接读单例（body 内读取）即可，
+    /// 因为 metrics 更新本身已经会让面板重绘。省掉一次每秒的无效重绘。
+    private let shell = ShellState.shared
     /// 热压力：事件驱动（打开面板时订阅），nominal 不展示。
     @ObservedObject private var thermal = ThermalMonitor.shared
     /// 电池健康：只在面板打开时读一次（BatteryMonitor.refresh），不进采样循环。
