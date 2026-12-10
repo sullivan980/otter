@@ -19,6 +19,7 @@ struct SettingsView: View {
     @State private var alertCPU: Double = Prefs.shared.alertCPU
     @State private var alertMem: Double = Prefs.shared.alertMem
     @State private var alertDisk: Double = Prefs.shared.alertDisk
+    @State private var alertDuration: Double = Prefs.shared.alertDuration
 
     @State private var launchAtLogin: Bool = LoginItem.isEnabled
     @State private var notificationsEnabled: Bool = Prefs.shared.notificationsEnabled
@@ -107,6 +108,8 @@ struct SettingsView: View {
         settingsGroup(L("阈值告警", "Alerts")) {
             toggleRow(L("资源持续过高时发送系统通知", "Notify when resource usage stays high"), $alertsEnabled) { v in
                 Prefs.shared.alertsEnabled = v
+                // 关掉告警时清空「持续计时」，重新打开后不会补发历史告警。
+                if !v { AlertMonitor.shared.reset() }
             }
             if alertsEnabled {
                 rowSeparator
@@ -115,6 +118,24 @@ struct SettingsView: View {
                 thresholdRow(L("内存", "Memory"), value: $alertMem) { Prefs.shared.alertMem = $0 }
                 rowSeparator
                 thresholdRow(L("磁盘", "Disk"), value: $alertDisk) { Prefs.shared.alertDisk = $0 }
+                rowSeparator
+                // D3：持续 N 秒才告警（默认 30s）；只暴露这一项，不新增冷却等设置项。
+                settingRow(L("持续时长后才告警", "Alert After Sustained")) {
+                    Picker("", selection: $alertDuration) {
+                        Text(L("30 秒", "30s")).tag(30.0)
+                        Text(L("60 秒", "60s")).tag(60.0)
+                        Text(L("2 分钟", "2 min")).tag(120.0)
+                        Text(L("5 分钟", "5 min")).tag(300.0)
+                    }
+                    .pickerStyle(.menu)
+                    .labelsHidden()
+                    .frame(width: 120)
+                    .onChange(of: alertDuration) { v in
+                        Prefs.shared.alertDuration = v
+                        // 改阈值/时长后从当前时刻重新计时，避免旧计时立刻触发。
+                        AlertMonitor.shared.reset()
+                    }
+                }
             }
         }
     }

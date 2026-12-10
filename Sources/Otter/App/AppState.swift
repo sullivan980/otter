@@ -65,7 +65,11 @@ final class AppState: ObservableObject {
     }
 
     private func checkAlerts(_ m: SystemMetrics) {
-        guard Prefs.shared.alertsEnabled else { return }
+        guard Prefs.shared.alertsEnabled else {
+            // D3：告警关闭期间不累计「持续时长」，重新打开时不会立刻补发历史告警。
+            if AlertMonitor.shared.hasState { AlertMonitor.shared.reset() }
+            return
+        }
         for event in AlertMonitor.shared.evaluate(m) {
             Notifications.shared.post(title: event.title, body: event.body)
             OtterLog.shared.add("告警：\(event.title) \(event.body)")

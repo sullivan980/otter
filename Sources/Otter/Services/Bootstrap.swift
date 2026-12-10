@@ -68,6 +68,8 @@ func runSelfTest(mode: String) {
         runSelfTestUninstallFixture()
     case "orphans-fixture":
         runSelfTestOrphansFixture()
+    case "alerts":
+        runSelfTestAlerts()
     default:
         emitSelfTestJSON(["mode": mode, "ok": false, "error": "未知自测模式"])
     }
@@ -418,6 +420,97 @@ private func runSelfTestOrphansFixture() {
         "allUnderFixtureHome": allUnderFixtureHome,
         "usedSystemPrefixRule": scan.usedSystemPrefixRule,
         "duration_ms": duration,
+    ])
+}
+
+// MARK: - alerts（纯逻辑，固定时间轴断言）
+
+/// 告警「持续 N 秒才告警 + 冷却 + 回落重置 + 采样空档保护」的确定性自测。
+/// 全部用注入的时间轴与配置，不读真实偏好、不发通知、不启动 GUI。
+private func runSelfTestAlerts() {
+    func metrics(cpu: Double = 0, mem: Double = 0, disk: Double = 0) -> SystemMetrics {
+        var m = SystemMetrics.zero
+        m.cpuPercent = cpu
+        m.memUsedPercent = mem
+        m.diskUsedPercent = disk
+        m.isReady = true
+        return m
+    }
+    let base = Date(timeIntervalSince1970: 1_700_000_000)
+    let config = AlertConfig(duration: 30, cooldown: 600, cpu: 90, mem: 90, disk: 90, maxSampleGap: 15)
+
+    // 1) 单次尖峰不告警（duration 未满）
+    let spike = AlertMonitor()
+    let spikeEvents = spike.evaluate(metrics(cpu: 95), now: base, config: config)
+    // 2) 持续 31 秒 → 告警一次，正文带持续秒数（采样间隔 10s，小于 maxSampleGap）
+    _ = spike.evaluate(metrics(cpu: 95), now: base.addingTimeInterval(10), config: config)
+    _ = spike.evaluate(metrics(cpu: 95), now: base.addingTimeInterval(20), config: config)
+    let sustained = spike.evaluate(metrics(cpu: 95), now: base.addingTimeInterval(31), config: config)
+    // 3) 冷却期内不重复
+    let cooling = spike.evaluate(metrics(cpu: 95), now: base.addingTimeInterval(60), config: config)
+
+    // 4) 回落清零后必须重新累计满 N 秒
+    let restart = AlertMonitor()
+    _ = restart.evaluate(metrics(mem: 95), now: base, config: config)
+    _ = restart.evaluate(metrics(mem: 10), now: base.addingTimeInterval(10), config: config)
+    _ = restart.evaluate(metrics(mem: 95), now: base.addingTimeInterval(20), config: config)
+    let restartEarly = restart.evaluate(metrics(mem: 95), now: base.addingTimeInterval(34), config: config)
+    let restartMid = restart.evaluate(metrics(mem: 95), now: base.addingTimeInterval(45), config: config)
+    let restartLater = restart.evaluate(metrics(mem: 95), now: base.addingTimeInterval(51), config: config)
+
+    // 5) 采样空档（暂停采集 / 关掉再打开）后重新计时，不补发
+    let gap = AlertMonitor()
+    _ = gap.evaluate(metrics(disk: 95), now: base, config: config)
+    let afterGap = gap.evaluate(metrics(disk: 95), now: base.addingTimeInterval(125), config: config)
+
+    // 6) 冷却到期后仍在阈值上 → 再次提醒
+    let repeatConfig = AlertConfig(duration: 10, cooldown: 20, cpu: 90, mem: 90, disk: 90, maxSampleGap: 15)
+    let repeatMonitor = AlertMonitor()
+    _ = repeatMonitor.evaluate(metrics(cpu: 95), now: base, config: repeatConfig)
+    let firstFire = repeatMonitor.evaluate(metrics(cpu: 95), now: base.addingTimeInterval(12), config: repeatConfig)
+    let inCooldown = repeatMonitor.evaluate(metrics(cpu: 95), now: base.addingTimeInterval(20), config: repeatConfig)
+    let afterCooldown = repeatMonitor.evaluate(metrics(cpu: 95), now: base.addingTimeInterval(32), config: repeatConfig)
+
+    // 7) 指标未就绪 / 关闭告警清空状态
+    let notReady = AlertMonitor().evaluate(SystemMetrics.zero, now: base, config: config)
+    let resetMonitor = AlertMonitor()
+    _ = resetMonitor.evaluate(metrics(cpu: 95), now: base, config: config)
+    let hadState = resetMonitor.hasState
+    resetMonitor.reset()
+    let clearedState = !resetMonitor.hasState
+
+    let sustainedBody = sustained.first?.body ?? ""
+    let bodyHasDuration = sustainedBody.contains("31")
+    let spikeNoAlert = spikeEvents.isEmpty
+    let sustainedAlert = sustained.count == 1 && sustained.first?.kind == "cpu" && bodyHasDuration
+    let cooldownMuted = cooling.isEmpty
+    let restartNeedsFullDuration = restartEarly.isEmpty && restartMid.isEmpty && restartLater.count == 1
+    let gapResets = afterGap.isEmpty
+    let cooldownExpiresRefires = firstFire.count == 1 && inCooldown.isEmpty && afterCooldown.count == 1
+    let notReadySilent = notReady.isEmpty
+    let resetWorks = hadState && clearedState
+    let ok = spikeNoAlert && sustainedAlert && cooldownMuted && restartNeedsFullDuration
+        && gapResets && cooldownExpiresRefires && notReadySilent && resetWorks
+
+    emitSelfTestJSON([
+        "mode": "alerts",
+        "ok": ok,
+        "duration": config.duration,
+        "cooldown": config.cooldown,
+        "spikeNoAlert": spikeNoAlert,
+        "sustainedAlert": sustainedAlert,
+        "sustainedBody": sustainedBody,
+        "cooldownMuted": cooldownMuted,
+        "restartNeedsFullDuration": restartNeedsFullDuration,
+        "gapResets": gapResets,
+        "cooldownExpiresRefires": cooldownExpiresRefires,
+        "notReadySilent": notReadySilent,
+        "resetWorks": resetWorks,
+        "events": ["spike": spikeEvents.count, "sustained": sustained.count,
+                   "cooling": cooling.count, "restartEarly": restartEarly.count, "restartMid": restartMid.count,
+                   "restartLater": restartLater.count, "afterGap": afterGap.count,
+                   "firstFire": firstFire.count, "inCooldown": inCooldown.count,
+                   "afterCooldown": afterCooldown.count],
     ])
 }
 
