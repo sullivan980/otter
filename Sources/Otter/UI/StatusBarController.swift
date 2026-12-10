@@ -185,7 +185,7 @@ final class StatusBarController: NSObject {
         item.length = NSStatusItem.variableLength
 
         let trend: MetricKind? = preset == .single ? kinds.first : nil
-        let menuBarStyle = MenuBarStyleStore.shared.style
+        let menuBarStyle = MenuBarStyleStore.shared.effectiveStyle
         let menuBarShowIcon = Prefs.shared.menuBarShowIcon
         let widthKey = "\(kinds.map(\.rawValue).joined(separator: ","))|\(menuBarStyle.id)|\(menuBarShowIcon)"
         let target: CGFloat
@@ -263,7 +263,7 @@ final class StatusBarController: NSObject {
                            metrics: metrics,
                            labelColor: MenuBarGlyph.currentLabelColor(),
                            colorByLoad: Prefs.shared.colorByLoad,
-                           style: MenuBarStyleStore.shared.style) ?? NSAttributedString(string: "")
+                           style: MenuBarStyleStore.shared.effectiveStyle) ?? NSAttributedString(string: "")
     }
 
     /// 固定菜单栏宽度：按「所有已启用指标 + 最坏情况数值」测算，数值变化/个别指标被裁都不会改宽度。
@@ -344,7 +344,7 @@ final class StatusBarController: NSObject {
                                       metrics: m,
                                       labelColor: labelColor,
                                       colorByLoad: colorByLoad,
-                                      style: style ?? MenuBarStyleStore.shared.style)
+                                      style: style ?? MenuBarStyleStore.shared.effectiveStyle)
             if att.size().width + 2 <= budget { return att }
         }
         return nil
@@ -367,7 +367,7 @@ final class StatusBarController: NSObject {
                                    metrics m: SystemMetrics,
                                    labelColor: NSColor,
                                    colorByLoad: Bool,
-                                   style: MenuBarStyle = MenuBarStyleStore.shared.style) -> NSAttributedString {
+                                   style: MenuBarStyle = MenuBarStyleStore.shared.effectiveStyle) -> NSAttributedString {
         let baseFont = NSFont.menuBarFont(ofSize: 0)
         let valueFont = NSFont.monospacedDigitSystemFont(ofSize: baseFont.pointSize, weight: .regular)
         let out = NSMutableAttributedString()
@@ -384,6 +384,16 @@ final class StatusBarController: NSObject {
             if style.showIcons, let sym = MenuBarGlyph.symbol(kind.symbol, pointSize: 11, color: labelColor) {
                 out.append(MenuBarGlyph.attachment(sym, font: valueFont))
             }
+            let color = ShellPrefs.menuBarColor(load: kind.load(m), colorByLoad: colorByLoad)
+            if style.compact {
+                // D17：紧凑合并排版——单字母前缀 + 不补零数值，如「C 42% M 61%」。
+                let label = MenuBarFormat.compactLabel(kind)
+                if !label.isEmpty {
+                    text(label + " ", labelColor.withAlphaComponent(0.75))
+                }
+                text(MenuBarFormat.compactValue(kind, m), color)
+                continue
+            }
             if style.showLabels {
                 let labelFont = NSFont.menuBarFont(ofSize: baseFont.pointSize - 1)
                 out.append(NSAttributedString(string: kind.title + " ", attributes: [
@@ -391,7 +401,6 @@ final class StatusBarController: NSObject {
                     .foregroundColor: labelColor.withAlphaComponent(0.75),
                 ]))
             }
-            let color = ShellPrefs.menuBarColor(load: kind.load(m), colorByLoad: colorByLoad)
             text(MenuBarFormat.menuBarValue(kind, m), color)
 
             let showTrend = style.showTrend && kinds.count == 1

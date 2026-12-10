@@ -139,7 +139,12 @@ enum MenuBarPreset: String, CaseIterable, Identifiable {
     }
 
     static func current() -> MenuBarPreset {
-        MenuBarPreset(rawValue: Prefs.shared.menuBarPreset) ?? .dual
+        // 截图/验收钩子：OTTER_MENUBAR_PRESET=minimal|dual|single|custom 只读覆盖，不改用户偏好。
+        if let raw = ProcessInfo.processInfo.environment["OTTER_MENUBAR_PRESET"],
+           let forced = MenuBarPreset(rawValue: raw) {
+            return forced
+        }
+        return MenuBarPreset(rawValue: Prefs.shared.menuBarPreset) ?? .dual
     }
 }
 

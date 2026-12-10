@@ -11,6 +11,8 @@ struct MenuBarStyle: Identifiable, Equatable {
     let showTrend: Bool
     let separator: String
     let isBuiltin: Bool
+    /// 紧凑合并排版（D17）：多指标并进一个状态项，如「C 42% M 61%」。
+    var compact: Bool = false
 
     static func == (lhs: MenuBarStyle, rhs: MenuBarStyle) -> Bool { lhs.id == rhs.id }
 
@@ -28,8 +30,11 @@ struct MenuBarStyle: Identifiable, Equatable {
                                         showTrend: true, separator: " ", isBuiltin: true)
     static let labelDot = MenuBarStyle(id: "label-dot", name: "名称 + 中点", showLabels: true, showIcons: false,
                                        showTrend: false, separator: " · ", isBuiltin: true)
+    /// 紧凑合并：C 42% M 61%（多指标单状态项，宽度不足按既有降级链去尾部指标）。
+    static let combined = MenuBarStyle(id: "combined", name: "紧凑合并", showLabels: false, showIcons: false,
+                                       showTrend: false, separator: " ", isBuiltin: true, compact: true)
 
-    static let builtins: [MenuBarStyle] = [.value, .label, .icon, .dot, .trend, .iconTrend, .labelDot]
+    static let builtins: [MenuBarStyle] = [.value, .label, .icon, .dot, .trend, .iconTrend, .labelDot, .combined]
     static let fallback: MenuBarStyle = .value
 }
 
@@ -40,6 +45,7 @@ private struct MenuBarStyleFile: Codable {
     var showIcons: Bool?
     var showTrend: Bool?
     var separator: String?
+    var compact: Bool?
 }
 
 /// 菜单栏样式仓库：内置 + 用户 JSON；同 id 覆盖内置（改样式不用重装）。
@@ -53,6 +59,15 @@ final class MenuBarStyleStore: ObservableObject {
     private init() {
         reload()
         if let same = styles.first(where: { $0.id == Prefs.shared.menuBarStyle }) { style = same }
+    }
+
+    /// 截图/验收钩子：OTTER_MENUBAR_STYLE=<id> 时按该样式渲染菜单栏，不改用户偏好。
+    var effectiveStyle: MenuBarStyle {
+        if let id = ProcessInfo.processInfo.environment["OTTER_MENUBAR_STYLE"],
+           let forced = styles.first(where: { $0.id == id }) {
+            return forced
+        }
+        return style
     }
 
     var stylesDirectory: URL {
@@ -92,7 +107,8 @@ final class MenuBarStyleStore: ObservableObject {
                                          showIcons: f.showIcons ?? false,
                                          showTrend: f.showTrend ?? false,
                                          separator: f.separator ?? " ",
-                                         isBuiltin: false)
+                                         isBuiltin: false,
+                                         compact: f.compact ?? false)
                     if let idx = list.firstIndex(where: { $0.id == s.id }) {
                         list[idx] = s
                     } else {

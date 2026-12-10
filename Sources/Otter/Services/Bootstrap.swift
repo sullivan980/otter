@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 
 func bootstrapServices() {
@@ -72,6 +73,8 @@ func runSelfTest(mode: String) {
         runSelfTestAlerts()
     case "battery":
         emitSelfTestRawJSON(BatteryService.selfTestJSON())
+    case "menubar-image":
+        runSelfTestMenuBarImage()
     default:
         emitSelfTestJSON(["mode": mode, "ok": false, "error": "未知自测模式"])
     }
@@ -513,6 +516,92 @@ private func runSelfTestAlerts() {
                    "restartLater": restartLater.count, "afterGap": afterGap.count,
                    "firstFire": firstFire.count, "inCooldown": inCooldown.count,
                    "afterCooldown": afterCooldown.count],
+    ])
+}
+
+// MARK: - menubar-image（把真实菜单栏标题离屏渲染成 PNG）
+
+/// 本机 screencapture 取不到系统菜单栏（隐藏菜单栏 / 远程会话下菜单栏不进截图，
+/// 状态项也不是独立可截窗口），所以把**真实渲染路径**的菜单栏标题离屏画成 PNG：
+/// 用的是 StatusBarController.fixedWidth + previewAttributed（与线上同一套预算/降级/字体/颜色）。
+private func runSelfTestMenuBarImage() {
+    let dir = ProcessInfo.processInfo.environment["OTTER_SNAPSHOT_DIR"] ?? "/tmp/otter-menubar-image"
+    try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+
+    var metrics = SystemMetrics.zero
+    metrics.isReady = true
+    metrics.cpuPercent = 42
+    metrics.memUsedPercent = 61
+    metrics.diskUsedPercent = 18
+    metrics.upBytesPerSec = 820 * 1024
+    metrics.downBytesPerSec = 1.5 * 1024 * 1024
+
+    let cases: [(name: String, kinds: [MetricKind], style: MenuBarStyle)] = [
+        ("combined-cpu-mem", [.cpu, .mem], MenuBarStyle.combined),
+        ("combined-three", [.cpu, .mem, .disk], MenuBarStyle.combined),
+        ("value-cpu-mem", [.cpu, .mem], MenuBarStyle.value),
+        ("label-cpu-mem", [.cpu, .mem], MenuBarStyle.label),
+    ]
+
+    var files: [String] = []
+    var widths: [String: Int] = [:]
+    let previous = NSApp.appearance
+    for dark in [false, true] {
+        NSApp.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+        for item in cases {
+            let appearanceName = dark ? "dark" : "light"
+            guard let attributed = StatusBarController.previewAttributed(kinds: item.kinds,
+                                                                        style: item.style,
+                                                                        metrics: metrics) else { continue }
+            let titleSize = attributed.size()
+            let height: CGFloat = 24
+            let padding: CGFloat = 8
+            let width = ceil(titleSize.width) + padding * 2
+            let image = NSImage(size: NSSize(width: width, height: height), flipped: false) { rect in
+                // 菜单栏底色（浅色/深色两种系统观感下的近似值，仅用于截图对比）
+                (dark ? NSColor(srgbRed: 0.13, green: 0.13, blue: 0.14, alpha: 1)
+                      : NSColor(srgbRed: 0.96, green: 0.96, blue: 0.96, alpha: 1)).setFill()
+                rect.fill()
+                attributed.draw(at: NSPoint(x: padding, y: (height - titleSize.height) / 2))
+                return true
+            }
+            guard let tiff = image.tiffRepresentation,
+                  let rep = NSBitmapImageRep(data: tiff),
+                  let png = rep.representation(using: .png, properties: [:]) else { continue }
+            let name = "menubar-\(item.name)-\(appearanceName).png"
+            let path = dir + "/" + name
+            try? png.write(to: URL(fileURLWithPath: path))
+            files.append(name)
+            widths["\(item.name)-\(appearanceName)"] = Int(width.rounded())
+        }
+    }
+    NSApp.appearance = previous
+
+    // 宽度预算降级链（D17）：给一个很窄的预算，必须按既有策略丢掉尾部指标而不是溢出。
+    let tightBudget: CGFloat = 70
+    let tight = StatusBarController.fittedTitle(kinds: [.cpu, .mem, .disk],
+                                                trend: nil,
+                                                metrics: metrics,
+                                                labelColor: MenuBarGlyph.currentLabelColor(),
+                                                colorByLoad: false,
+                                                style: MenuBarStyle.combined,
+                                                budget: tightBudget)
+    let fullWidth = StatusBarController.fixedWidth(kinds: [.cpu, .mem, .disk],
+                                                   style: MenuBarStyle.combined,
+                                                   showIcon: false)
+
+    emitSelfTestJSON([
+        "mode": "menubar-image",
+        "ok": files.count == cases.count * 2,
+        "dir": dir,
+        "files": files,
+        "widths": widths,
+        "budget": Int(ShellPrefs.menuBarWidthBudget),
+        "combinedTitle": MenuBarFormat.compactTitle(ids: ["cpu", "mem"], metrics: metrics,
+                                                    order: Prefs.shared.menuBarOrder),
+        "downgradeTitle": tight?.string ?? "",
+        "downgradeBudget": Int(tightBudget),
+        "combinedFixedWidth": Int(fullWidth),
     ])
 }
 

@@ -77,6 +77,24 @@ def main():
         ok(reordered_parts == list(reversed(dual_parts)),
            "reordered 顺序与 dual 相反（dual=%r / reordered=%r）" % (texts["dual"], texts["reordered"]))
 
+    # D17 紧凑合并样式（Combined）：C 42% M 61%
+    if "combined" in obj:
+        combined = text_of(obj, "combined").strip()
+        combined_full = text_of(obj, "combinedFull").strip()
+        combined_net = text_of(obj, "combinedNet").strip()
+        ok(combined == "C 42% M 61%",
+           "combined 输出紧凑格式 C 42%% M 61%%（实际：%r）" % (combined,))
+        ok(combined_full == "C 42% M 61% D 18%",
+           "combined 三指标格式正确（实际：%r）" % (combined_full,))
+        ok(combined_net.startswith("\u2191") and "\u2193" in combined_net,
+           "combined 速率沿用箭头前缀且不带 /s（实际：%r）" % (combined_net,))
+        ok(not LEADING_ZERO.search(combined + " " + combined_full),
+           "combined 不出现前导零（实际：%r / %r）" % (combined, combined_full))
+        ok(all(tok in combined for tok in ("C", "M", "42%", "61%")),
+           "combined 含全部指标前缀与数值（实际：%r）" % (combined,))
+    else:
+        print("[SKIP] 自测输出未包含 combined 字段（旧版本）")
+
     print("[INFO] 原始自测输出：%s" % raw.strip()[-400:])
     return 1 if fails else 0
 

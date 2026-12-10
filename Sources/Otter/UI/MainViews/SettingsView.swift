@@ -7,6 +7,8 @@ struct SettingsView: View {
     @ObservedObject private var whitelist = WhitelistStore.shared
     /// 电池：设置页出现时读一次（不是轮询）；无电池时不显示该分组。
     @ObservedObject private var battery = BatteryMonitor.shared
+    /// 菜单栏样式仓库（内置 7 种 + 紧凑合并；同 id 的 JSON 可覆盖）。
+    @ObservedObject private var menuBarStyles = MenuBarStyleStore.shared
 
     @State private var sampleInterval: Double = Prefs.shared.sampleInterval
     @State private var showCPU: Bool = Prefs.shared.showCPU
@@ -101,6 +103,26 @@ struct SettingsView: View {
                     metricToggle(L("上传", "Up"), $showUp) { Prefs.shared.showUp = $0 }
                     metricToggle(L("下载", "Down"), $showDown) { Prefs.shared.showDown = $0 }
                 }
+            }
+
+            rowSeparator
+
+            // D17：样式选择接入设置页（此前只能在 JSON/偏好里改）。
+            settingRow(L("菜单栏样式", "Menu Bar Style")) {
+                Picker("", selection: Binding(
+                    get: { menuBarStyles.style.id },
+                    set: { id in
+                        menuBarStyles.select(id)
+                        NotificationCenter.default.post(name: ShellPrefs.changedNotification, object: nil)
+                    }
+                )) {
+                    ForEach(menuBarStyles.styles) { style in
+                        Text(style.name).tag(style.id)
+                    }
+                }
+                .pickerStyle(.menu)
+                .labelsHidden()
+                .frame(width: 150)
             }
 
             rowSeparator
