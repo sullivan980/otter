@@ -79,12 +79,16 @@ func runSelfTest(mode: String) {
         runSelfTestDiskCache()
     case "disk-index-fixture":
         emitSelfTestRawJSON(DiskIndex.selfTestJSON())
+    case "trend-fixture":
+        emitSelfTestRawJSON(DiskTrendStore.selfTestJSON())
     case "disk-index-bench":
         runSelfTestDiskIndexBench()
     case "disk-index-seed":
         runSelfTestDiskIndexSeed()
     case "disk-index-ui":
         runSelfTestDiskIndexUI()
+    case "trend-seed":
+        runSelfTestTrendSeed()
     default:
         emitSelfTestJSON(["mode": mode, "ok": false, "error": "未知自测模式"])
     }
@@ -732,6 +736,52 @@ private func runSelfTestDiskIndexSeed() {
         "file": outPath,
         "recordCount": index.recordCount,
         "fileBytes": index.fileSizeBytes,
+    ])
+}
+
+// MARK: - trend-seed（给 GUI 截图造 30 天趋势文件，只写 /tmp）
+
+private func runSelfTestTrendSeed() {
+    let env = ProcessInfo.processInfo.environment
+    let outPath = env["OTTER_TREND_PATH"].flatMap { $0.isEmpty ? nil : $0 } ?? "/tmp/otter-trend-seed.bin"
+    let gb = 1024.0 * 1024 * 1024
+    var fs = statfs()
+    let total: Int64
+    if statfs("/", &fs) == 0 {
+        total = Int64(fs.f_blocks) * Int64(fs.f_bsize)
+    } else {
+        total = Int64(460 * gb)
+    }
+    let days = 30
+    let now = Date()
+    var snapshots: [DiskTrendSnapshot] = []
+    for day in 0..<days {
+        let date = now.addingTimeInterval(Double(day - (days - 1)) * 86_400)
+        // 30 天净增 10GB/天：free 从 400GB 降到 110GB，约 11 天后触及 5GB 安全余量。
+        let free = (400.0 - Double(day) * 10.0) * gb
+        let dirs: [(path: String, bytes: Int64)] = [
+            ("~/Library/Developer", Int64(60 * gb + Double(day) * 8.5 * gb)),
+            ("~/Library/Caches", Int64(12 * gb + Double(day) * 1.0 * gb)),
+            ("~/Code", Int64(80 * gb + Double(day) * 0.5 * gb)),
+            ("~/Documents", Int64(6 * gb + Double(day) * 0.05 * gb)),
+            ("~/Downloads", Int64(3 * gb)),
+        ]
+        snapshots.append(DiskTrendSnapshot(date: date, freeBytes: Int64(free),
+                                           purgeableBytes: Int64(4.2 * gb),
+                                           totalBytes: total, dirs: dirs))
+    }
+    let store = DiskTrendStore(fileURL: URL(fileURLWithPath: outPath))
+    let saved = store.save(snapshots)
+    let analysis = DiskTrendStore.analyze(store.load(), now: now)
+    emitSelfTestJSON([
+        "mode": "trend-seed",
+        "ok": saved && analysis != nil,
+        "file": outPath,
+        "days": days,
+        "stable": analysis?.stable ?? true,
+        "daysToFull": analysis?.daysToFull ?? -1,
+        "growthPerDay": analysis?.usedGrowthPerDay ?? -1,
+        "top": analysis?.contributions.first?.path ?? "",
     ])
 }
 

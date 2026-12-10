@@ -57,7 +57,9 @@ final class DiskViewModel: ObservableObject {
 
     // MARK: P1/P3：目录索引 + 空间编年史
     let index: DiskIndex
+    let trendStore: DiskTrendStore
     private let indexDisabled: Bool
+    private let trendReadOnly: Bool
     @Published private(set) var indexBuilding = false
     @Published private(set) var indexReady = false
     @Published private(set) var indexScanned = 0
@@ -69,7 +71,11 @@ final class DiskViewModel: ObservableObject {
     @Published private(set) var indexRepairs = 0
     /// 本次结果是索引命中（区别于 D5 会话缓存）。
     @Published private(set) var servedFromIndex = false
+    @Published private(set) var trend: DiskTrendAnalysis?
+    @Published private(set) var trendSnapshotCount = 0
+    @Published private(set) var trendLoaded = false
     private var indexAutoStarted = false
+    private var trendAutoLoaded = false
     private var didAutoDrill = false
 
     init() {
@@ -80,6 +86,10 @@ final class DiskViewModel: ObservableObject {
         indexDisabled = env["OTTER_DISK_INDEX"]?.lowercased() == "off"
         let indexURL = env["OTTER_DISK_INDEX_PATH"].flatMap { $0.isEmpty ? nil : URL(fileURLWithPath: $0) }
         index = DiskIndex(fileURL: indexURL, rootPath: start)
+        let trendURL = env["OTTER_TREND_PATH"].flatMap { $0.isEmpty ? nil : URL(fileURLWithPath: $0) }
+        trendStore = DiskTrendStore(fileURL: trendURL)
+        // 截图/验收用的 fixture 趋势文件只读，避免把真实快照写进证据目录。
+        trendReadOnly = trendURL != nil
     }
 
     // MARK: 控件动作
@@ -87,6 +97,7 @@ final class DiskViewModel: ObservableObject {
     func autoStartIfNeeded() {
         guard !didAutoStart else { return }
         didAutoStart = true
+        loadTrendIfNeeded()
         prepareIndexIfNeeded()
         let env = ProcessInfo.processInfo.environment["OTTER_DISK_PATH"]
         if let path = env, !path.isEmpty {
@@ -309,6 +320,7 @@ final class DiskViewModel: ObservableObject {
             indexReady = true
             indexVerifiedAt = Date()
             if index.needsRevalidate() { startIndexRevalidate() }
+            refreshTrend(recordIfNeeded: !trendReadOnly)
             return
         }
         startIndexBuild()
@@ -331,6 +343,7 @@ final class DiskViewModel: ObservableObject {
                 self.syncIndexMeta()
                 self.indexReady = true
                 self.indexVerifiedAt = Date()
+                self.refreshTrend(recordIfNeeded: !self.trendReadOnly)
             }
         })
     }
@@ -351,6 +364,7 @@ final class DiskViewModel: ObservableObject {
                 self.syncIndexMeta()
                 self.indexReady = true
                 self.indexVerifiedAt = Date()
+                self.refreshTrend(recordIfNeeded: !self.trendReadOnly)
             }
         })
     }
@@ -365,6 +379,41 @@ final class DiskViewModel: ObservableObject {
         indexFileBytes = index.fileSizeBytes
         indexBuiltAt = index.builtAt
         indexTruncated = index.truncated
+    }
+
+    // MARK: 空间编年史（P3）
+
+    func loadTrendIfNeeded() {
+        guard !trendAutoLoaded else { return }
+        trendAutoLoaded = true
+        refreshTrend(recordIfNeeded: false)
+    }
+
+    /// 读趋势文件（75KB 级，按需读）；recordIfNeeded=true 时顺带补记当天快照。
+    func refreshTrend(recordIfNeeded: Bool) {
+        let provider: () -> [(path: String, bytes: Int64)] = { [weak self] in
+            guard let self = self, self.indexReady else { return [] }
+            return self.index.topDirectories(limit: DiskTrendStore.topDirectoryCount)
+        }
+        let store = trendStore
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            if recordIfNeeded {
+                _ = store.recordIfNeeded(dirProvider: provider)
+            }
+            let snapshots = store.load()
+            let analysis = DiskTrendStore.analyze(snapshots)
+            DispatchQueue.main.async {
+                guard let self = self else { return }
+                self.trend = analysis
+                self.trendSnapshotCount = snapshots.count
+                self.trendLoaded = true
+            }
+        }
+    }
+
+    /// 显式记录一条当天快照（截图/自测钩子也走这里）。
+    func recordTrendSnapshotNow() {
+        refreshTrend(recordIfNeeded: true)
     }
 
     private func maybeAutoDrill() {
@@ -762,6 +811,14 @@ struct DiskView: View {
             }
 
             VStack(alignment: .leading, spacing: DS.md) {
+                // P3：空间编年史（30 天曲线 + TOP3 增长目录 + 一句结论）。
+                if let trend = model.trend {
+                    ChronicleCard(analysis: trend,
+                                  verifiedAt: model.indexVerifiedAt,
+                                  indexReady: model.indexReady)
+                } else if model.trendLoaded {
+                    ChronicleEmptyCard(snapshotCount: model.trendSnapshotCount)
+                }
                 // P1：首次后台建索引的进度（可取消；完成前下钻走常规扫描）。
                 if model.indexBuilding {
                     indexBuildBanner
@@ -827,7 +884,8 @@ struct DiskView: View {
                             .font(.caption)
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
-                    } else if model.indexReady, let verified = model.indexVerifiedAt {
+                    } else if model.indexReady, let verified = model.indexVerifiedAt, model.trend == nil {
+                        // 有编年史卡片时校验时间已显示在卡片头部，这里只补空态。
                         Text(L("索引校验于 \(hhmm(verified))", "Index verified \(hhmm(verified))"))
                             .font(.caption2)
                             .foregroundStyle(.tertiary)
