@@ -41,6 +41,8 @@ final class DiskViewModel: ObservableObject {
     @Published private(set) var errorText: String?
     /// 用户点了「停止」：与「扫描后为空」区分开，给一次性停止态提示。
     @Published private(set) var stopped = false
+    /// 当前结果是命中的下钻缓存（未重新扫描）：UI 用一个小标签明示。
+    @Published private(set) var servedFromCache = false
     @Published var viewMode: ViewMode = .items
     @Published var largeFileThreshold: Int64 = 20 * 1024 * 1024
 
@@ -163,6 +165,7 @@ final class DiskViewModel: ObservableObject {
         if !breadcrumb.isEmpty { breadcrumb[breadcrumb.count - 1] = url.path }
         isScanning = true
         stopped = false
+        servedFromCache = false
         errorText = nil
         entries = []
         largeFiles = []
@@ -211,6 +214,7 @@ final class DiskViewModel: ObservableObject {
         if !breadcrumb.isEmpty { breadcrumb[breadcrumb.count - 1] = path }
         isScanning = false
         stopped = false
+        servedFromCache = true
         errorText = nil
         hasScanned = true
         entries = node.entries
@@ -729,6 +733,16 @@ struct DiskView: View {
             StatChip(title: L("总计", "Total"), value: Fmt.bytes(Double(model.totalBytes)))
             StatChip(title: L("文件", "Files"), value: "\(model.totalFiles)")
             StatChip(title: L("项目", "Items"), value: "\(model.entries.count)")
+            if model.servedFromCache {
+                Text(L("缓存", "Cached"))
+                    .font(.system(size: 9.5, weight: .medium))
+                    .foregroundStyle(Color.accentColor)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 1.5)
+                    .background(Color.accentColor.opacity(0.12), in: Capsule())
+                    .help(L("命中下钻缓存，未重新扫描；点「扫描」可重新扫描当前目录",
+                            "Served from the drill-down cache without rescanning. Press Scan to rescan this folder."))
+            }
             Spacer()
             Picker("", selection: $model.viewMode) {
                 ForEach(DiskViewModel.ViewMode.allCases) { mode in

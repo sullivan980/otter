@@ -116,6 +116,27 @@ def main():
                    "top 各项之和等于总量（%r vs %r）" % (top, total))
         ok(bool(obj.get("scannedPath")), "输出含解析后的 scannedPath（实际 %r）" % (obj.get("scannedPath"),))
         ok(not obj.get("error"), "scan 无错误（error=%r）" % (obj.get("error"),))
+    elif expect == "cache-ui":
+        ok(obj.get("mode") == "disk-cache", 'mode 必须为 "disk-cache"（实际：%r）' % (obj.get("mode"),))
+        ok(obj.get("ok") is True, "生产路径自报 ok=true（error/实际：%r）" % (obj.get("error"),))
+        ok(is_num(obj.get("rootEntries")) and obj.get("rootEntries") >= 2,
+           "根目录列出 ≥2 项（实际 %r）" % (obj.get("rootEntries"),))
+        ok(is_num(obj.get("alphaEntries")) and obj.get("alphaEntries") >= 2,
+           "下钻 Alpha 后列出其子项（实际 %r）" % (obj.get("alphaEntries"),))
+        ok(obj.get("drillFromCache") is True,
+           "首次下钻即命中缓存（扫描根目录时已缓存子树聚合）")
+        ok(obj.get("backFromCache") is True, "返回上一级命中缓存，不重扫")
+        ok(is_num(obj.get("drillMs")) and obj.get("drillMs") <= 200,
+           "下钻耗时 ≤200ms（实际 %r ms）" % (obj.get("drillMs"),))
+        ok(is_num(obj.get("backMs")) and obj.get("backMs") <= 200,
+           "返回耗时 ≤200ms（实际 %r ms）" % (obj.get("backMs"),))
+        ok(obj.get("rescannedFromCache") is False,
+           "显式重新扫描失效缓存后不再标「来自缓存」")
+        ok(obj.get("rescanEntries") == obj.get("rootEntries"),
+           "重扫结果与首次一致（%r vs %r）" % (obj.get("rescanEntries"), obj.get("rootEntries")))
+        ok(is_num(obj.get("cacheHits")) and obj.get("cacheHits") >= 2,
+           "缓存命中计数 ≥2（实际 %r）" % (obj.get("cacheHits"),))
+        ok(obj.get("cacheClearedOnLeave") is True, "离开分区释放整棵缓存")
     else:
         ok(False, "未知期望类型：%s" % expect)
 

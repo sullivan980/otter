@@ -33,5 +33,12 @@ fi
 unset OTTER_DISK_PATH
 echo "  输出摘要：$(tail -2 "$T5_ST_OUT" 2>/dev/null | tr '\n' ' ')"
 
+echo
+echo "== OTTER_SELFTEST=disk-cache（下钻缓存生产路径：scan → drill → goUp → rescan） =="
+if t5_run_selftest disk-cache 90; then
+  t5_check_output "disk-cache" "$DIR/checks/disk_check.py" "$T5_ST_OUT" cache-ui
+fi
+echo "  输出摘要：$(tail -2 "$T5_ST_OUT" 2>/dev/null | tr '\n' ' ')"
+
 t5_summary "disk 自测"
 exit $?

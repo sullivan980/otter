@@ -75,6 +75,8 @@ func runSelfTest(mode: String) {
         emitSelfTestRawJSON(BatteryService.selfTestJSON())
     case "menubar-image":
         runSelfTestMenuBarImage()
+    case "disk-cache":
+        runSelfTestDiskCache()
     default:
         emitSelfTestJSON(["mode": mode, "ok": false, "error": "未知自测模式"])
     }
@@ -516,6 +518,97 @@ private func runSelfTestAlerts() {
                    "restartLater": restartLater.count, "afterGap": afterGap.count,
                    "firstFire": firstFire.count, "inCooldown": inCooldown.count,
                    "afterCooldown": afterCooldown.count],
+    ])
+}
+
+// MARK: - disk-cache（下钻缓存的生产路径：scan → drill → goUp → rescan）
+
+/// 直接驱动 DiskViewModel（与 UI 同一条代码路径）：根目录扫描时顺手缓存子目录聚合，
+/// 下钻/返回命中缓存应立即返回（isScanning 不启动、servedFromCache=true）；
+/// 显式重扫会失效当前子树并重新扫描。只写 /tmp fixture，不碰真实用户目录。
+private func runSelfTestDiskCache() {
+    let fm = FileManager.default
+    let root = "/tmp/otter-disk-cache-ui-fixture"
+    try? fm.removeItem(atPath: root)
+    try? fm.createDirectory(atPath: root + "/Alpha/sub", withIntermediateDirectories: true)
+    try? fm.createDirectory(atPath: root + "/Beta", withIntermediateDirectories: true)
+    fm.createFile(atPath: root + "/Alpha/a.bin", contents: Data(count: 300_000))
+    fm.createFile(atPath: root + "/Alpha/sub/b.bin", contents: Data(count: 200_000))
+    fm.createFile(atPath: root + "/Beta/c.bin", contents: Data(count: 100_000))
+    defer { try? fm.removeItem(atPath: root) }
+
+    /// 泵主 RunLoop 等 UI 状态收敛（DiskViewModel 的回调都在主队列）。
+    func waitUntil(_ timeout: TimeInterval, _ condition: () -> Bool) -> Bool {
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            if condition() { return true }
+            RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+        }
+        return condition()
+    }
+
+    let model = DiskViewModel()
+    model.scan(root)
+    guard waitUntil(20, { !model.isScanning && model.hasScanned }) else {
+        emitSelfTestJSON(["mode": "disk-cache", "ok": false, "error": "根目录扫描超时"])
+        return
+    }
+    let rootEntries = model.entries.count
+    guard let alpha = model.entries.first(where: { $0.name == "Alpha" }) else {
+        emitSelfTestJSON(["mode": "disk-cache", "ok": false, "error": "根目录未列出 Alpha",
+                          "rootEntries": rootEntries])
+        return
+    }
+
+    let drillStart = Date()
+    model.drill(alpha)
+    let drillSettled = waitUntil(5, { !model.isScanning })
+    let drillMs = Int(Date().timeIntervalSince(drillStart) * 1000)
+    let drillFromCache = model.servedFromCache
+    let alphaEntries = model.entries.count
+
+    let backStart = Date()
+    model.goUp()
+    let backSettled = waitUntil(5, { !model.isScanning })
+    let backMs = Int(Date().timeIntervalSince(backStart) * 1000)
+    let backFromCache = model.servedFromCache
+    let backEntries = model.entries.count
+
+    // 显式重扫：先失效子树再重扫，结果不能再标「来自缓存」。
+    model.rescan()
+    _ = waitUntil(20, { !model.isScanning })
+    let rescannedFromCache = model.servedFromCache
+    let rescanEntries = model.entries.count
+
+    let hits = model.cache.hits
+    let misses = model.cache.misses
+    model.leaveSection()
+    let clearedCache = model.cache.nodeCount == 0
+
+    let ok = rootEntries >= 2 && alphaEntries >= 2
+        && drillSettled && backSettled
+        && drillFromCache && backFromCache
+        && !rescannedFromCache
+        && rescanEntries == rootEntries
+        && hits >= 2
+        && clearedCache
+
+    emitSelfTestJSON([
+        "mode": "disk-cache",
+        "ok": ok,
+        "root": root,
+        "rootEntries": rootEntries,
+        "alphaEntries": alphaEntries,
+        "backEntries": backEntries,
+        "drillFromCache": drillFromCache,
+        "backFromCache": backFromCache,
+        "drillMs": drillMs,
+        "backMs": backMs,
+        "rescannedFromCache": rescannedFromCache,
+        "rescanEntries": rescanEntries,
+        "cacheHits": hits,
+        "cacheMisses": misses,
+        "cacheClearedOnLeave": clearedCache,
     ])
 }
 
