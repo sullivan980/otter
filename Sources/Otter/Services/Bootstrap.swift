@@ -77,6 +77,14 @@ func runSelfTest(mode: String) {
         runSelfTestMenuBarImage()
     case "disk-cache":
         runSelfTestDiskCache()
+    case "disk-index-fixture":
+        emitSelfTestRawJSON(DiskIndex.selfTestJSON())
+    case "disk-index-bench":
+        runSelfTestDiskIndexBench()
+    case "disk-index-seed":
+        runSelfTestDiskIndexSeed()
+    case "disk-index-ui":
+        runSelfTestDiskIndexUI()
     default:
         emitSelfTestJSON(["mode": mode, "ok": false, "error": "未知自测模式"])
     }
@@ -518,6 +526,212 @@ private func runSelfTestAlerts() {
                    "restartLater": restartLater.count, "afterGap": afterGap.count,
                    "firstFire": firstFire.count, "inCooldown": inCooldown.count,
                    "afterCooldown": afterCooldown.count],
+    ])
+}
+
+
+
+// MARK: - disk-index-ui（生产路径：DiskViewModel 索引命中 → 下钻 → dirty 重算）
+
+private func runSelfTestDiskIndexUI() {
+    let fm = FileManager.default
+    let root = "/tmp/otter-disk-index-ui-fixture"
+    try? fm.removeItem(atPath: root)
+    try? fm.createDirectory(atPath: root + "/Alpha/sub", withIntermediateDirectories: true)
+    try? fm.createDirectory(atPath: root + "/Beta", withIntermediateDirectories: true)
+    fm.createFile(atPath: root + "/Alpha/a.bin", contents: Data(count: 300_000))
+    fm.createFile(atPath: root + "/Alpha/sub/b.bin", contents: Data(count: 200_000))
+    fm.createFile(atPath: root + "/Beta/c.bin", contents: Data(count: 100_000))
+    defer { try? fm.removeItem(atPath: root) }
+
+    let canonical = DiskIndex.canonical(root)
+    let indexURL = "/tmp/otter-disk-index-ui.bin"
+    try? fm.removeItem(atPath: indexURL)
+    let seed = DiskIndex(fileURL: URL(fileURLWithPath: indexURL), rootPath: canonical)
+    guard seed.buildSynchronously(limit: 400_000, isCancelled: { false }, onProgress: { _, _ in }) else {
+        emitSelfTestJSON(["mode": "disk-index-ui", "ok": false, "error": "预建索引失败"])
+        return
+    }
+    let baseline = seed.node(for: canonical)?.bytes ?? 0
+
+    setenv("OTTER_DISK_PATH", root, 1)
+    setenv("OTTER_DISK_INDEX_PATH", indexURL, 1)
+    setenv("OTTER_TREND_PATH", "/tmp/otter-disk-index-ui-trend.bin", 1)
+    let model = DiskViewModel()
+    model.prepareIndexIfNeeded()
+
+    func waitUntil(_ timeout: TimeInterval, _ condition: () -> Bool) -> Bool {
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            if condition() { return true }
+            RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+        }
+        return condition()
+    }
+
+    model.scan(root)
+    let rootSettled = waitUntil(20, { !model.isScanning && model.hasScanned })
+    let rootFromIndex = model.servedFromIndex
+    let rootEntries = model.entries.count
+    let indexReady = model.indexReady
+    let verified = model.indexVerifiedAt != nil
+    let bytesBefore = model.totalBytes
+
+    guard let alpha = model.entries.first(where: { $0.name == "Alpha" }) else {
+        emitSelfTestJSON(["mode": "disk-index-ui", "ok": false, "error": "索引扫描未列出 Alpha",
+                          "rootFromIndex": rootFromIndex, "rootEntries": rootEntries])
+        return
+    }
+    model.drill(alpha)
+    let drillSettled = waitUntil(10, { !model.isScanning })
+    let drillFromIndex = model.servedFromIndex
+    let alphaEntries = model.entries.count
+
+    // 目录条目增删 → mtime 变化 → 回到 root 时应命中索引并重算 dirty 子树。
+    fm.createFile(atPath: root + "/Alpha/new.bin", contents: Data(count: 80_000))
+    model.cache.removeAll()
+    model.scan(root)
+    let afterSettled = waitUntil(20, { !model.isScanning })
+    let bytesAfter = model.totalBytes
+    let repaired = model.indexRepairs
+    let afterFromIndex = model.servedFromIndex
+    model.leaveSection()
+
+    let ok = rootSettled && rootFromIndex && rootEntries >= 2 && indexReady && verified
+        && drillSettled && drillFromIndex && alphaEntries >= 2
+        && afterSettled && afterFromIndex && repaired >= 1 && bytesAfter > bytesBefore
+        && bytesBefore == baseline
+    emitSelfTestJSON([
+        "mode": "disk-index-ui",
+        "ok": ok,
+        "root": root,
+        "rootSettled": rootSettled,
+        "rootFromIndex": rootFromIndex,
+        "rootEntries": rootEntries,
+        "indexReady": indexReady,
+        "verifiedAtPresent": verified,
+        "drillSettled": drillSettled,
+        "drillFromIndex": drillFromIndex,
+        "alphaEntries": alphaEntries,
+        "afterSettled": afterSettled,
+        "afterFromIndex": afterFromIndex,
+        "repaired": repaired,
+        "bytesBefore": bytesBefore,
+        "bytesAfter": bytesAfter,
+        "baseline": baseline,
+    ])
+}
+
+// MARK: - disk-index-bench（真实目录索引构建/下钻计时，只读）
+
+/// Phase 0/1 校准用：对 OTTER_DISK_PATH（默认 home）跑一次真实索引构建，
+/// 再与现有 walk 口径对照，并测二次下钻耗时；索引文件写到 /tmp（不污染用户缓存）。
+private func runSelfTestDiskIndexBench() {
+    let env = ProcessInfo.processInfo.environment
+    let path = DiskIndex.canonical(env["OTTER_DISK_PATH"].flatMap { $0.isEmpty ? nil : $0 } ?? NSHomeDirectory())
+    let outPath = env["OTTER_DISK_INDEX_PATH"].flatMap { $0.isEmpty ? nil : $0 } ?? "/tmp/otter-index-bench.bin"
+    let fileURL = URL(fileURLWithPath: outPath)
+    try? FileManager.default.removeItem(at: fileURL)
+
+    let index = DiskIndex(fileURL: fileURL, rootPath: path)
+    let buildStart = Date()
+    let built = index.buildSynchronously(limit: DiskIndex.maxFiles,
+                                         isCancelled: { false },
+                                         onProgress: { _, _ in })
+    let buildMs = Int(Date().timeIntervalSince(buildStart) * 1000)
+
+    let walkStart = Date()
+    let walk = DiskViewModel.walk(url: URL(fileURLWithPath: path), limit: DiskIndex.maxFiles,
+                                  isCancelled: { false }, onProgress: { _, _ in })
+    let walkMs = Int(Date().timeIntervalSince(walkStart) * 1000)
+    let walkStart2 = Date()
+    _ = DiskViewModel.walk(url: URL(fileURLWithPath: path), limit: DiskIndex.maxFiles,
+                           isCancelled: { false }, onProgress: { _, _ in })
+    let walkMs2 = Int(Date().timeIntervalSince(walkStart2) * 1000)
+    let buildStart2 = Date()
+    let built2 = index.buildSynchronously(limit: DiskIndex.maxFiles,
+                                          isCancelled: { false }, onProgress: { _, _ in })
+    let buildMs2 = Int(Date().timeIntervalSince(buildStart2) * 1000)
+
+    func measure(_ target: String, repeats: Int) -> (first: Int, p95: Int, bytes: Int64, repaired: Int) {
+        let firstStart = Date()
+        let first = index.listing(for: target, limit: DiskIndex.maxFiles, isCancelled: { false })
+        let firstMs = Int(Date().timeIntervalSince(firstStart) * 1000)
+        var timings: [Int] = []
+        for _ in 0..<max(1, repeats) {
+            let start = Date()
+            _ = index.listing(for: target, limit: DiskIndex.maxFiles, isCancelled: { false })
+            timings.append(Int(Date().timeIntervalSince(start) * 1000))
+        }
+        timings.sort()
+        let p95 = timings[min(timings.count - 1, Int(Double(timings.count) * 0.95))]
+        return (firstMs, p95, first?.totalBytes ?? -1, first?.repaired ?? 0)
+    }
+
+    let rootTiming = measure(path, repeats: 9)
+    let libraryPath = path + "/Library"
+    var libraryTiming: (first: Int, p95: Int, bytes: Int64, repaired: Int)? = nil
+    var isDir: ObjCBool = false
+    if FileManager.default.fileExists(atPath: libraryPath, isDirectory: &isDir), isDir.boolValue {
+        libraryTiming = measure(libraryPath, repeats: 9)
+    }
+
+    let node = index.node(for: path)
+    let fileBytes = index.fileSizeBytes
+    let ok = built && node != nil && node!.bytes == walk.totalBytes && node!.files == walk.totalFiles
+
+    emitSelfTestJSON([
+        "mode": "disk-index-bench",
+        "ok": ok,
+        "path": path,
+        "buildMs": buildMs,
+        "collectMs": index.lastCollectMs,
+        "collectLoopMs": index.lastCollectLoopMs,
+        "collectSortMs": index.lastCollectSortMs,
+        "collectPropagateMs": index.lastCollectPropagateMs,
+        "finalizeMs": index.lastFinalizeMs,
+        "saveMs": index.lastSaveMs,
+        "walkMs": walkMs,
+        "walkMs2": walkMs2,
+        "buildMs2": buildMs2,
+        "withinBudget": Double(buildMs) <= Double(walkMs) * 1.3 + 500,
+        "withinBudgetWarm": Double(buildMs2) <= Double(walkMs2) * 1.3 + 500,
+        "built2": built2,
+        "recordCount": index.recordCount,
+        "fileBytes": fileBytes,
+        "walkBytes": walk.totalBytes,
+        "walkFiles": walk.totalFiles,
+        "indexBytes": node?.bytes ?? -1,
+        "indexFiles": node?.files ?? -1,
+        "parity": node?.bytes == walk.totalBytes && node?.files == walk.totalFiles,
+        "truncated": index.truncated,
+        "rootFirstMs": rootTiming.first,
+        "rootP95Ms": rootTiming.p95,
+        "rootBytes": rootTiming.bytes,
+        "rootRepaired": rootTiming.repaired,
+        "libraryFirstMs": libraryTiming?.first ?? -1,
+        "libraryP95Ms": libraryTiming?.p95 ?? -1,
+        "libraryBytes": libraryTiming?.bytes ?? -1,
+        "libraryRepaired": libraryTiming?.repaired ?? -1,
+    ])
+}
+
+// MARK: - disk-index-seed（给 GUI 截图预建索引，只写 /tmp）
+
+private func runSelfTestDiskIndexSeed() {
+    let env = ProcessInfo.processInfo.environment
+    let path = DiskIndex.canonical(env["OTTER_DISK_PATH"].flatMap { $0.isEmpty ? nil : $0 } ?? NSHomeDirectory())
+    let outPath = env["OTTER_DISK_INDEX_PATH"].flatMap { $0.isEmpty ? nil : $0 } ?? "/tmp/otter-index-seed.bin"
+    let index = DiskIndex(fileURL: URL(fileURLWithPath: outPath), rootPath: path)
+    let built = index.buildSynchronously(limit: DiskIndex.maxFiles,
+                                         isCancelled: { false }, onProgress: { _, _ in })
+    emitSelfTestJSON([
+        "mode": "disk-index-seed",
+        "ok": built,
+        "path": path,
+        "file": outPath,
+        "recordCount": index.recordCount,
+        "fileBytes": index.fileSizeBytes,
     ])
 }
 

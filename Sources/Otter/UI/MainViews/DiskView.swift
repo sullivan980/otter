@@ -55,11 +55,31 @@ final class DiskViewModel: ObservableObject {
     /// 只在主线程读写；离开分区（leaveSection）整体释放。
     let cache = DiskCache()
 
+    // MARK: P1/P3：目录索引 + 空间编年史
+    let index: DiskIndex
+    private let indexDisabled: Bool
+    @Published private(set) var indexBuilding = false
+    @Published private(set) var indexReady = false
+    @Published private(set) var indexScanned = 0
+    @Published private(set) var indexBuiltAt: Date?
+    @Published private(set) var indexVerifiedAt: Date?
+    @Published private(set) var indexRecordCount = 0
+    @Published private(set) var indexFileBytes = 0
+    @Published private(set) var indexTruncated = false
+    @Published private(set) var indexRepairs = 0
+    /// 本次结果是索引命中（区别于 D5 会话缓存）。
+    @Published private(set) var servedFromIndex = false
+    private var indexAutoStarted = false
+    private var didAutoDrill = false
+
     init() {
-        let env = ProcessInfo.processInfo.environment["OTTER_DISK_PATH"]
-        let start = env?.isEmpty == false ? env! : NSHomeDirectory()
+        let env = ProcessInfo.processInfo.environment
+        let start = env["OTTER_DISK_PATH"].flatMap { $0.isEmpty ? nil : $0 } ?? NSHomeDirectory()
         scannedPath = start
         breadcrumb = [start]
+        indexDisabled = env["OTTER_DISK_INDEX"]?.lowercased() == "off"
+        let indexURL = env["OTTER_DISK_INDEX_PATH"].flatMap { $0.isEmpty ? nil : URL(fileURLWithPath: $0) }
+        index = DiskIndex(fileURL: indexURL, rootPath: start)
     }
 
     // MARK: 控件动作
@@ -67,6 +87,7 @@ final class DiskViewModel: ObservableObject {
     func autoStartIfNeeded() {
         guard !didAutoStart else { return }
         didAutoStart = true
+        prepareIndexIfNeeded()
         let env = ProcessInfo.processInfo.environment["OTTER_DISK_PATH"]
         if let path = env, !path.isEmpty {
             scan(path)
@@ -160,12 +181,23 @@ final class DiskViewModel: ObservableObject {
             applyCached(node, path: url.path)
             return
         }
+        // P1：索引已就绪且覆盖此路径 → 下钻读索引（只 stat 当前层），不重扫整棵子树。
+        if useCache, indexReady, index.covers(url.path) {
+            startIndexedScan(url: url)
+            return
+        }
+        startFullScan(url: url)
+    }
+
+    /// 现有全量扫描路径（构建完成前/索引不可用时无缝降级）。
+    private func startFullScan(url: URL) {
         let generation = nextGeneration()
         scannedPath = url.path
         if !breadcrumb.isEmpty { breadcrumb[breadcrumb.count - 1] = url.path }
         isScanning = true
         stopped = false
         servedFromCache = false
+        servedFromIndex = false
         errorText = nil
         entries = []
         largeFiles = []
@@ -201,7 +233,149 @@ final class DiskViewModel: ObservableObject {
                 self.errorText = result.error
                 self.progressText = result.entries.isEmpty ? L("该目录为空", "Folder is empty") : L("扫描完成", "Scan complete")
                 self.storeCache(result, rootPath: url.path)
+                self.maybeAutoDrill()
             }
+        }
+    }
+
+    /// 索引命中路径：后台校验当前层 mtime，必要时只重算 dirty 子树。
+    private func startIndexedScan(url: URL) {
+        let generation = nextGeneration()
+        scannedPath = url.path
+        if !breadcrumb.isEmpty { breadcrumb[breadcrumb.count - 1] = url.path }
+        isScanning = true
+        stopped = false
+        servedFromCache = false
+        servedFromIndex = false
+        errorText = nil
+        entries = []
+        largeFiles = []
+        totalBytes = 0
+        totalFiles = 0
+        truncated = false
+        progressText = L("校验目录索引…", "Verifying directory index…")
+        viewMode = .items
+
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            guard let self = self else { return }
+            let listing = self.index.listing(for: url.path, limit: self.maxFiles,
+                                             isCancelled: { !self.isCurrent(generation) },
+                                             onRepair: { name in
+                DispatchQueue.main.async {
+                    guard self.isCurrent(generation), self.isScanning else { return }
+                    self.progressText = L("重建索引 · \(name)", "Rebuilding index · \(name)")
+                }
+            })
+            DispatchQueue.main.async { [weak self] in
+                guard let self = self, self.isCurrent(generation) else { return }
+                guard let listing = listing else {
+                    // 索引读失败（损坏/换卷/IO）：静默退回现有扫描路径。
+                    self.startFullScan(url: url)
+                    return
+                }
+                self.isScanning = false
+                self.hasScanned = true
+                self.entries = listing.entries
+                self.largeFiles = Self.largeFiles(in: listing.entries, threshold: self.largeFileThreshold)
+                self.totalBytes = listing.totalBytes
+                self.totalFiles = listing.totalFiles
+                self.truncated = false
+                self.servedFromIndex = true
+                self.servedFromCache = false
+                self.indexVerifiedAt = listing.verifiedAt
+                self.indexRepairs += listing.repaired
+                self.progressText = listing.repaired > 0
+                    ? L("索引已更新（重算 \(listing.repaired) 个子树）", "Index updated (\(listing.repaired) subtrees)")
+                    : L("索引命中（未重扫）", "Index hit (not rescanned)")
+                var walk = Self.WalkResult()
+                walk.entries = listing.entries
+                walk.totalBytes = listing.totalBytes
+                walk.totalFiles = listing.totalFiles
+                self.storeCache(walk, rootPath: url.path)
+                self.maybeAutoDrill()
+            }
+        }
+    }
+
+    // MARK: 索引编排（P1）
+
+    /// 首次进入磁盘分区：加载索引；缺失/损坏/换卷则后台全量构建。
+    func prepareIndexIfNeeded() {
+        guard !indexAutoStarted else { return }
+        indexAutoStarted = true
+        guard !indexDisabled else { return }
+        if index.load() {
+            syncIndexMeta()
+            indexReady = true
+            indexVerifiedAt = Date()
+            if index.needsRevalidate() { startIndexRevalidate() }
+            return
+        }
+        startIndexBuild()
+    }
+
+    private func startIndexBuild() {
+        guard !indexDisabled else { return }
+        indexBuilding = true
+        indexScanned = 0
+        index.startBuildIfNeeded(onProgress: { [weak self] scanned, _ in
+            DispatchQueue.main.async {
+                guard let self = self, self.indexBuilding else { return }
+                self.indexScanned = scanned
+            }
+        }, onDone: { [weak self] ok in
+            DispatchQueue.main.async {
+                guard let self = self else { return }
+                self.indexBuilding = false
+                guard ok else { return }
+                self.syncIndexMeta()
+                self.indexReady = true
+                self.indexVerifiedAt = Date()
+            }
+        })
+    }
+
+    private func startIndexRevalidate() {
+        indexBuilding = true
+        indexScanned = 0
+        index.startRevalidate(onProgress: { [weak self] scanned, _ in
+            DispatchQueue.main.async {
+                guard let self = self, self.indexBuilding else { return }
+                self.indexScanned = scanned
+            }
+        }, onDone: { [weak self] ok in
+            DispatchQueue.main.async {
+                guard let self = self else { return }
+                self.indexBuilding = false
+                guard ok else { return }
+                self.syncIndexMeta()
+                self.indexReady = true
+                self.indexVerifiedAt = Date()
+            }
+        })
+    }
+
+    func cancelIndexBuild() {
+        index.cancelBuild()
+        indexBuilding = false
+    }
+
+    private func syncIndexMeta() {
+        indexRecordCount = index.recordCount
+        indexFileBytes = index.fileSizeBytes
+        indexBuiltAt = index.builtAt
+        indexTruncated = index.truncated
+    }
+
+    private func maybeAutoDrill() {
+        guard !didAutoDrill,
+              let target = ProcessInfo.processInfo.environment["OTTER_DISK_AUTO_DRILL"],
+              !target.isEmpty,
+              breadcrumb.count == 1,
+              let entry = entries.first(where: { $0.isDir && $0.name == target }) else { return }
+        didAutoDrill = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in
+            self?.drill(entry)
         }
     }
 
@@ -215,6 +389,7 @@ final class DiskViewModel: ObservableObject {
         isScanning = false
         stopped = false
         servedFromCache = true
+        servedFromIndex = false
         errorText = nil
         hasScanned = true
         entries = node.entries
@@ -587,6 +762,16 @@ struct DiskView: View {
             }
 
             VStack(alignment: .leading, spacing: DS.md) {
+                // P1：首次后台建索引的进度（可取消；完成前下钻走常规扫描）。
+                if model.indexBuilding {
+                    indexBuildBanner
+                }
+                if model.indexTruncated && !model.isScanning {
+                    StatusBanner(kind: .info,
+                                 title: L("目录索引不完整", "Directory index is partial"),
+                                 message: L("本次索引达到 40 万文件上限；更深目录进入时仍会按需重算。",
+                                            "The index hit the 400k-file limit; deeper folders are still recomputed on demand."))
+                }
                 pathBar
                 breadcrumbBar
                 if model.isScanning {
@@ -642,6 +827,11 @@ struct DiskView: View {
                             .font(.caption)
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
+                    } else if model.indexReady, let verified = model.indexVerifiedAt {
+                        Text(L("索引校验于 \(hhmm(verified))", "Index verified \(hhmm(verified))"))
+                            .font(.caption2)
+                            .foregroundStyle(.tertiary)
+                            .monospacedDigit()
                     }
                 }
                 HStack(spacing: 6) {
@@ -714,6 +904,26 @@ struct DiskView: View {
         return (path as NSString).lastPathComponent.isEmpty ? path : (path as NSString).lastPathComponent
     }
 
+    private var indexBuildBanner: some View {
+        PanelCard(padding: DS.md) {
+            HStack(spacing: DS.md) {
+                ProgressView().controlSize(.small)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(L("正在后台建立目录索引…", "Building the directory index in the background…"))
+                        .font(.callout.weight(.medium))
+                    Text(L("已扫描 \(model.indexScanned) 项 · 低优先级 .utility；完成前下钻仍走常规扫描，可随时取消。",
+                           "Scanned \(model.indexScanned) items · low-priority .utility. Drill-down keeps using the regular scan until it finishes."))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
+                Button(L("取消", "Cancel")) { model.cancelIndexBuild() }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+            }
+        }
+    }
+
     private var scanningBanner: some View {
         PanelCard(padding: DS.md) {
             HStack(spacing: DS.md) {
@@ -735,7 +945,16 @@ struct DiskView: View {
             StatChip(title: L("总计", "Total"), value: Fmt.bytes(Double(model.totalBytes)))
             StatChip(title: L("文件", "Files"), value: "\(model.totalFiles)")
             StatChip(title: L("项目", "Items"), value: "\(model.entries.count)")
-            if model.servedFromCache {
+            if model.servedFromIndex {
+                Text(L("索引", "Index"))
+                    .font(.system(size: 9.5, weight: .medium))
+                    .foregroundStyle(Color.accentColor)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 1.5)
+                    .background(Color.accentColor.opacity(0.12), in: Capsule())
+                    .help(L("命中持久化目录索引：只 stat 了当前层直接子目录，未重扫整棵子树；点「扫描」可强制全量重扫。",
+                            "Served from the persistent directory index: only the current level was stat'ed, no subtree rescan. Press Scan to force a full rescan."))
+            } else if model.servedFromCache {
                 Text(L("缓存", "Cached"))
                     .font(.system(size: 9.5, weight: .medium))
                     .foregroundStyle(Color.accentColor)
@@ -806,7 +1025,10 @@ struct DiskView: View {
                         .menuStyle(.borderlessButton)
                         .frame(width: 90)
                         Spacer()
-                        Text(L("扫描时收集，修改阈值会重新扫描", "Collected during scan; changing it rescans"))
+                        Text(model.servedFromIndex
+                             ? L("索引下钻只收集本层大文件；整树大文件请点「扫描」",
+                                 "Index drill-down lists this level only; press Scan for the whole tree")
+                             : L("扫描时收集，修改阈值会重新扫描", "Collected during scan; changing it rescans"))
                             .font(.caption2)
                             .foregroundStyle(.tertiary)
                     }
@@ -907,6 +1129,12 @@ struct DiskView: View {
         .contextMenu {
             Button(L("在 Finder 中显示", "Reveal in Finder")) { revealInFinder(entry) }
         }
+    }
+
+    private func hhmm(_ date: Date) -> String {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "HH:mm"
+        return formatter.string(from: date)
     }
 
     private func revealInFinder(_ entry: DiskEntry) {
