@@ -374,7 +374,9 @@ final class DiskViewModel: ObservableObject {
 
             let values = try? item.resourceValues(forKeys: Set(keys))
             if values?.isSymbolicLink == true {
-                enumerator.skipDescendants()
+                // enumerator 默认不跟随符号链接；这里只跳过条目本身。
+                // 注意不要调用 skipDescendants：macOS 27 上对 symlink 调用会把同级
+                // 其余条目一起吞掉（实测导致整棵子树漏计）。
                 continue
             }
             let isDir = values?.isDirectory ?? false
