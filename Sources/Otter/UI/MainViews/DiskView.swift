@@ -49,6 +49,9 @@ final class DiskViewModel: ObservableObject {
     private let lock = NSLock()
     private var generationValue = 0
     private var didAutoStart = false
+    /// D5：按目录路径缓存 walk 聚合结果（子树聚合值），下钻/返回/面包屑跳转命中即秒开。
+    /// 只在主线程读写；离开分区（leaveSection）整体释放。
+    let cache = DiskCache()
 
     init() {
         let env = ProcessInfo.processInfo.environment["OTTER_DISK_PATH"]
@@ -91,9 +94,18 @@ final class DiskViewModel: ObservableObject {
         scan(expanded)
     }
 
+    /// 显式「重新扫描」：失效当前子树的缓存后重扫（避免一直吃旧结果）。
     func rescan() {
         guard !scannedPath.isEmpty else { return }
-        scan(scannedPath)
+        cache.invalidate(subtree: scannedPath)
+        scan(scannedPath, useCache: false)
+    }
+
+    /// 离开分区 / 关窗：作废在途扫描并释放整棵缓存（不留常驻内存）。
+    func leaveSection() {
+        _ = nextGeneration()
+        isScanning = false
+        cache.removeAll()
     }
 
     func drill(_ entry: DiskEntry) {
@@ -128,6 +140,11 @@ final class DiskViewModel: ObservableObject {
     // MARK: 扫描
 
     func scan(_ path: String) {
+        scan(path, useCache: true)
+    }
+
+    /// `useCache=false` 只用于显式重扫（rescan 已先失效子树缓存）。
+    func scan(_ path: String, useCache: Bool) {
         let expanded = (path as NSString).expandingTildeInPath
         var isDir: ObjCBool = false
         guard FileManager.default.fileExists(atPath: expanded, isDirectory: &isDir), isDir.boolValue else {
@@ -137,6 +154,10 @@ final class DiskViewModel: ObservableObject {
         // /tmp 等符号链接根：先解析成真实路径，否则 FileManager.enumerator 返回 /private/... 路径，
         // 与传入前缀错位，相对路径会算出伪条目（批 2 只在自测侧绕过，这里修生产路径）。
         let url = URL(fileURLWithPath: Self.canonicalPath(expanded))
+        if useCache, let node = cache.node(for: url.path) {
+            applyCached(node, path: url.path)
+            return
+        }
         let generation = nextGeneration()
         scannedPath = url.path
         if !breadcrumb.isEmpty { breadcrumb[breadcrumb.count - 1] = url.path }
@@ -155,6 +176,7 @@ final class DiskViewModel: ObservableObject {
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             guard let self = self else { return }
             let result = Self.walk(url: url, limit: self.maxFiles, threshold: threshold,
+                                   collectListings: true,
                                    isCancelled: { !self.isCurrent(generation) }) { files, bytes in
                 DispatchQueue.main.async {
                     guard self.isCurrent(generation), self.isScanning else { return }
@@ -175,8 +197,61 @@ final class DiskViewModel: ObservableObject {
                 self.truncated = result.truncated
                 self.errorText = result.error
                 self.progressText = result.entries.isEmpty ? L("该目录为空", "Folder is empty") : L("扫描完成", "Scan complete")
+                self.storeCache(result, rootPath: url.path)
             }
         }
+    }
+
+    // MARK: 缓存
+
+    /// 命中缓存：直接套用聚合结果（不重扫、不启动后台任务）。
+    private func applyCached(_ node: DiskCache.Node, path: String) {
+        _ = nextGeneration()   // 作废任何在途扫描
+        scannedPath = path
+        if !breadcrumb.isEmpty { breadcrumb[breadcrumb.count - 1] = path }
+        isScanning = false
+        stopped = false
+        errorText = nil
+        hasScanned = true
+        entries = node.entries
+        // 缓存节点只记录「该目录的直接子项」，大文件视图据此现算（与重扫该目录口径一致）。
+        largeFiles = Self.largeFiles(in: node.entries, threshold: largeFileThreshold)
+        totalBytes = node.totalBytes
+        totalFiles = node.totalFiles
+        truncated = node.truncated
+        progressText = L("来自缓存（未重新扫描）", "From cache (not rescanned)")
+    }
+
+    /// 把本次 walk 收集到的「每个目录的直接子项」写入缓存：子目录先写、根目录最后写，
+    /// 超预算时先淘汰更深/更早的节点。上限由 DiskCache 自己守（条目数 + 估算内存）。
+    private func storeCache(_ result: WalkResult, rootPath: String) {
+        let paths = result.listings.keys
+            .filter { $0 != rootPath }
+            .sorted { Self.depth($0) > Self.depth($1) }
+        for path in paths {
+            guard let listing = result.listings[path] else { continue }
+            cache.store(DiskCache.Node(entries: listing.entries,
+                                       totalBytes: listing.totalBytes,
+                                       totalFiles: listing.totalFiles,
+                                       truncated: result.truncated),
+                        for: path)
+        }
+        cache.store(DiskCache.Node(entries: result.entries,
+                                   totalBytes: result.totalBytes,
+                                   totalFiles: result.totalFiles,
+                                   truncated: result.truncated),
+                    for: rootPath)
+    }
+
+    private static func depth(_ path: String) -> Int {
+        path.filter { $0 == "/" }.count
+    }
+
+    private static func largeFiles(in entries: [DiskEntry], threshold: Int64) -> [DiskEntry] {
+        entries.filter { !$0.isDir && $0.bytes >= threshold }
+            .sorted { $0.bytes > $1.bytes }
+            .prefix(200)
+            .map { $0 }
     }
 
     /// 停止当前扫描：让 generation 失效（后台枚举在下个检查点退出），保留已统计的部分进度展示。
@@ -208,6 +283,13 @@ final class DiskViewModel: ObservableObject {
         var bytes: Int64 = 0
     }
 
+    /// 单个目录的缓存节点数据（直接子项 + 子树聚合）。
+    struct Listing {
+        var entries: [DiskEntry] = []
+        var totalBytes: Int64 = 0
+        var totalFiles: Int = 0
+    }
+
     struct WalkResult {
         var entries: [DiskEntry] = []
         var largeFiles: [DiskEntry] = []
@@ -215,11 +297,14 @@ final class DiskViewModel: ObservableObject {
         var totalFiles: Int = 0
         var truncated = false
         var error: String?
+        /// 目录路径 → 该目录的直接子项与子树聚合；仅 collectListings=true 时按预算填充。
+        var listings: [String: Listing] = [:]
     }
 
     static func walk(url: URL,
                              limit: Int,
                              threshold: Int64 = 20 * 1024 * 1024,
+                             collectListings: Bool = false,
                              isCancelled: () -> Bool,
                              onProgress: @escaping (Int, Int64) -> Void) -> WalkResult {
         var result = WalkResult()
@@ -254,6 +339,19 @@ final class DiskViewModel: ObservableObject {
         var fileCount = 0
         var scannedCount = 0
         var truncated = false
+
+        // D5：为下钻缓存收集「每个目录的直接子项」。条目数/目录数都有硬上限，
+        // 超限就停止收集（只影响缓存命中率，不影响本次扫描结果）。
+        let childPrefix = rootPath.hasSuffix("/") ? rootPath : rootPath + "/"
+        let listingBudget = 12_000
+        let dirBudget = 40_000
+        var children: [String: [String: Agg]] = [:]
+        var listingCount = 0
+        var listingOpen = collectListings
+        var partialParent: String?
+        var dirFiles: [String: Int64] = [:]
+        var dirFileCounts: [String: Int] = [:]
+        var dirOpen = collectListings
 
         while let item = enumerator.nextObject() as? URL {
             scannedCount += 1
@@ -293,6 +391,31 @@ final class DiskViewModel: ObservableObject {
                 fileCount += 1
             }
 
+            if collectListings {
+                let parent = (item.path as NSString).deletingLastPathComponent
+                if parent == rootPath || parent.hasPrefix(childPrefix) {
+                    if listingOpen {
+                        var bucket = children[parent] ?? [:]
+                        bucket[item.lastPathComponent] = Agg(isDir: isDir, bytes: isDir ? 0 : size)
+                        children[parent] = bucket
+                        listingCount += 1
+                        if listingCount >= listingBudget {
+                            listingOpen = false
+                            partialParent = parent
+                        }
+                    }
+                    if dirOpen, !isDir {
+                        dirFiles[parent, default: 0] += size
+                        dirFileCounts[parent, default: 0] += 1
+                        if dirFiles.count >= dirBudget {
+                            dirOpen = false
+                            listingOpen = false
+                            partialParent = parent
+                        }
+                    }
+                }
+            }
+
             var agg = aggregates[firstComponent] ?? Agg(isDir: isDir, bytes: 0)
             if isDir { agg.isDir = true }
             agg.bytes += size
@@ -317,8 +440,114 @@ final class DiskViewModel: ObservableObject {
         .filter { $0.bytes > 0 }
         .sorted { $0.bytes > $1.bytes }
         result.largeFiles = large.sorted { $0.bytes > $1.bytes }.prefix(200).map { $0 }
+        if collectListings && !truncated {
+            result.listings = assembleListings(rootPath: rootPath,
+                                               rootEntries: result.entries,
+                                               children: children,
+                                               dirFiles: dirFiles,
+                                               dirFileCounts: dirFileCounts,
+                                               partialParent: partialParent)
+        }
         onProgress(fileCount, totalBytes)
         return result
+    }
+}
+
+// MARK: - 下钻缓存（按目录路径存子树聚合）
+
+/// 轻量 LRU 缓存：键是目录真实路径，值是「该目录的直接子项 + 子树聚合」。
+/// 双重上限：节点数 + 估算内存（每条 DiskEntry 约 160B，节点固定开销约 320B）。
+/// 只在主线程使用；离开分区整体释放（DiskViewModel.leaveSection）。
+final class DiskCache {
+    struct Node {
+        var entries: [DiskEntry]
+        var totalBytes: Int64
+        var totalFiles: Int
+        var truncated: Bool
+    }
+
+    /// 估算常量：三个短字符串 + 结构体本身（保守取大，宁少存不超限）。
+    static let bytesPerEntry = 160
+    static let bytesPerNode = 320
+
+    let maxBytes: Int
+    let maxNodes: Int
+
+    private(set) var estimatedBytes = 0
+    private(set) var nodeCount = 0
+    private(set) var hits = 0
+    private(set) var misses = 0
+    private(set) var evictions = 0
+    private(set) var invalidations = 0
+
+    private var nodes: [String: Node] = [:]
+    private var useOrder: [String] = []
+
+    init(maxBytes: Int = 2 * 1024 * 1024, maxNodes: Int = 48) {
+        self.maxBytes = maxBytes
+        self.maxNodes = maxNodes
+    }
+
+    static func estimate(_ node: Node) -> Int {
+        node.entries.count * bytesPerEntry + bytesPerNode
+    }
+
+    /// 命中返回节点并刷新 LRU；未命中只记一次 miss。
+    func node(for path: String) -> Node? {
+        guard let node = nodes[path] else {
+            misses += 1
+            return nil
+        }
+        hits += 1
+        touch(path)
+        return node
+    }
+
+    func store(_ node: Node, for path: String) {
+        if let old = nodes[path] {
+            estimatedBytes -= Self.estimate(old)
+        }
+        nodes[path] = node
+        estimatedBytes += Self.estimate(node)
+        touch(path)
+        evictIfNeeded()
+    }
+
+    /// 失效当前子树（目录自身 + 所有后代）：显式重扫时用。
+    func invalidate(subtree path: String) {
+        let prefix = path.hasSuffix("/") ? path : path + "/"
+        let doomed = nodes.keys.filter { $0 == path || $0.hasPrefix(prefix) }
+        for key in doomed {
+            if let node = nodes.removeValue(forKey: key) {
+                estimatedBytes -= Self.estimate(node)
+                invalidations += 1
+            }
+            useOrder.removeAll { $0 == key }
+        }
+        nodeCount = nodes.count
+    }
+
+    func removeAll() {
+        nodes.removeAll(keepingCapacity: false)
+        useOrder.removeAll(keepingCapacity: false)
+        estimatedBytes = 0
+        nodeCount = 0
+    }
+
+    private func touch(_ path: String) {
+        useOrder.removeAll { $0 == path }
+        useOrder.append(path)
+    }
+
+    private func evictIfNeeded() {
+        while !useOrder.isEmpty, nodes.count > maxNodes || estimatedBytes > maxBytes {
+            let oldest = useOrder.removeFirst()
+            if let node = nodes.removeValue(forKey: oldest) {
+                estimatedBytes -= Self.estimate(node)
+                evictions += 1
+            }
+        }
+        nodeCount = nodes.count
     }
 }
 
@@ -383,6 +612,8 @@ struct DiskView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         }
         .onAppear { model.autoStartIfNeeded() }
+        // 离开分区（含关窗）：作废在途扫描并释放下钻缓存，不留常驻内存。
+        .onDisappear { model.leaveSection() }
     }
 
     // MARK: 路径与快捷入口
@@ -676,6 +907,60 @@ extension DiskViewModel {
         return String(cString: resolved)
     }
 
+    /// 由「每个目录的直接子项 + 本目录直属文件字节」自底向上算出子树聚合，产出缓存节点数据。
+    /// `partialParent`：因为预算中断而记录不完整的目录，直接丢弃（宁可不缓存，也不缓存半份）。
+    private static func assembleListings(rootPath: String,
+                                         rootEntries: [DiskEntry],
+                                         children: [String: [String: Agg]],
+                                         dirFiles: [String: Int64],
+                                         dirFileCounts: [String: Int],
+                                         partialParent: String?) -> [String: Listing] {
+        let childPrefix = rootPath.hasSuffix("/") ? rootPath : rootPath + "/"
+        func join(_ dir: String, _ name: String) -> String {
+            dir.hasSuffix("/") ? dir + name : dir + "/" + name
+        }
+
+        var subtreeBytes = dirFiles
+        var subtreeFiles = dirFileCounts
+        for (dir, kids) in children {
+            if subtreeBytes[dir] == nil { subtreeBytes[dir] = 0 }
+            if subtreeFiles[dir] == nil { subtreeFiles[dir] = 0 }
+            for (name, agg) in kids where agg.isDir {
+                let child = join(dir, name)
+                if subtreeBytes[child] == nil { subtreeBytes[child] = 0 }
+                if subtreeFiles[child] == nil { subtreeFiles[child] = 0 }
+            }
+        }
+        // 深路径先汇总：父目录一定比子目录浅，反向遍历即可自底向上。
+        for dir in subtreeBytes.keys.sorted(by: { depth($0) > depth($1) }) {
+            guard dir != rootPath, dir.hasPrefix(childPrefix) else { continue }
+            let parent = (dir as NSString).deletingLastPathComponent
+            guard subtreeBytes[parent] != nil else { continue }
+            subtreeBytes[parent, default: 0] += subtreeBytes[dir] ?? 0
+            subtreeFiles[parent, default: 0] += subtreeFiles[dir] ?? 0
+        }
+
+        var out: [String: Listing] = [:]
+        for (dir, kids) in children {
+            if let partial = partialParent, dir == partial { continue }
+            var list: [DiskEntry] = []
+            list.reserveCapacity(kids.count)
+            for (name, agg) in kids {
+                let child = join(dir, name)
+                let bytes = agg.isDir ? (subtreeBytes[child] ?? agg.bytes) : agg.bytes
+                if bytes <= 0 { continue }
+                list.append(DiskEntry(id: child, name: name, path: child, isDir: agg.isDir, bytes: bytes))
+            }
+            list.sort { $0.bytes > $1.bytes }
+            let bytes = list.reduce(Int64(0)) { $0 + $1.bytes }
+            out[dir] = Listing(entries: list, totalBytes: bytes, totalFiles: subtreeFiles[dir] ?? 0)
+        }
+        out[rootPath] = Listing(entries: rootEntries,
+                                totalBytes: rootEntries.reduce(Int64(0)) { $0 + $1.bytes },
+                                totalFiles: subtreeFiles[rootPath] ?? 0)
+        return out
+    }
+
     private static func encodeSelfTest(_ object: [String: Any]) -> String {
         guard let data = try? JSONSerialization.data(withJSONObject: object, options: [.sortedKeys]),
               let text = String(data: data, encoding: .utf8) else {
@@ -711,6 +996,54 @@ extension DiskViewModel {
         let sparseExcluded = result.totalBytes < 1_500_000
         let symlinkSkipped = !result.entries.contains { $0.name == "syslink" }
         let ok = result.error == nil && hardlinkCountedOnce && sparseExcluded && symlinkSkipped
+
+        // D5：下钻缓存断言（子树聚合、命中、未命中、失效、双重上限下的 LRU 淘汰）。
+        let cacheRoot = "/tmp/otter-disk-cache-fixture"
+        try? fm.removeItem(atPath: cacheRoot)
+        try? fm.createDirectory(atPath: cacheRoot + "/sub/deep", withIntermediateDirectories: true)
+        fm.createFile(atPath: cacheRoot + "/plain.bin", contents: Data(count: 100_000))
+        fm.createFile(atPath: cacheRoot + "/sub/a.bin", contents: Data(count: 300_000))
+        fm.createFile(atPath: cacheRoot + "/sub/deep/b.bin", contents: Data(count: 200_000))
+        let cacheWalk = walk(url: URL(fileURLWithPath: cacheRoot), limit: 1_000_000,
+                             collectListings: true,
+                             isCancelled: { false }, onProgress: { _, _ in })
+        // walk 内部会 realpath（/tmp → /private/tmp），缓存键必须是解析后的真实路径。
+        let cacheRootReal: String = {
+            guard let resolved = realpath(cacheRoot, nil) else { return cacheRoot }
+            defer { free(resolved) }
+            return String(cString: resolved)
+        }()
+        let subKey = cacheRootReal + "/sub"
+        let deepKey = cacheRootReal + "/sub/deep"
+        let listingsOK = cacheWalk.listings[cacheRootReal] != nil
+            && cacheWalk.listings[subKey] != nil
+            && cacheWalk.listings[deepKey] != nil
+        let subListing = cacheWalk.listings[subKey]
+        let subAggregateOK = (subListing?.totalBytes ?? 0) >= 500_000
+            && (subListing?.totalBytes ?? 0) <= 900_000
+            && (subListing?.totalFiles ?? 0) == 2
+            && (subListing?.entries.contains { $0.isDir && $0.name == "deep" } ?? false)
+        let cache = DiskCache(maxBytes: 512 * 1024, maxNodes: 8)
+        for (path, listing) in cacheWalk.listings {
+            cache.store(DiskCache.Node(entries: listing.entries,
+                                       totalBytes: listing.totalBytes,
+                                       totalFiles: listing.totalFiles,
+                                       truncated: cacheWalk.truncated),
+                        for: path)
+        }
+        let cacheHit = cache.node(for: subKey) != nil
+        let cacheMiss = cache.node(for: cacheRoot + "/not-cached") == nil
+        cache.invalidate(subtree: cacheRootReal)
+        let cacheInvalidated = cache.node(for: subKey) == nil && cache.node(for: cacheRootReal) == nil
+
+        let lru = DiskCache(maxBytes: 5_000, maxNodes: 2)
+        for index in 0..<6 {
+            lru.store(DiskCache.Node(entries: [], totalBytes: Int64(index), totalFiles: 0, truncated: false),
+                      for: "/tmp/otter-disk-lru/\(index)")
+        }
+        let cacheEvicted = lru.nodeCount <= 2 && lru.evictions >= 4
+            && lru.estimatedBytes <= lru.maxBytes
+
         return encodeSelfTest([
             "mode": "disk-fixture",
             "ok": ok,
@@ -721,7 +1054,18 @@ extension DiskViewModel {
             "hardlinkCountedOnce": hardlinkCountedOnce,
             "sparseExcluded": sparseExcluded,
             "symlinkSkipped": symlinkSkipped,
-            "error": result.error ?? ""
+            "error": result.error ?? "",
+            "cacheListings": cacheWalk.listings.count,
+            "cacheListingsOK": listingsOK,
+            "cacheSubtreeAggregateOK": subAggregateOK,
+            "cacheSubtreeBytes": subListing?.totalBytes ?? 0,
+            "cacheSubtreeFiles": subListing?.totalFiles ?? 0,
+            "cacheHit": cacheHit,
+            "cacheMiss": cacheMiss,
+            "cacheInvalidated": cacheInvalidated,
+            "cacheEvicted": cacheEvicted,
+            "cacheMaxBytes": cache.maxBytes,
+            "cacheEstimatedBytes": lru.estimatedBytes
         ])
     }
 

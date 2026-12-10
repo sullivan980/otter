@@ -75,6 +75,26 @@ def main():
         ok(obj.get("sparseExcluded") is True, "稀疏文件排除标志为 true")
         ok(obj.get("symlinkSkipped") is True, "符号链接跳过标志为 true")
         ok(not obj.get("error"), "fixture 扫描无错误（error=%r）" % (obj.get("error"),))
+
+        # D5 下钻缓存：子树聚合 / 命中 / 未命中 / 失效 / 双重上限下的 LRU 淘汰
+        ok(is_num(obj.get("cacheListings")) and obj.get("cacheListings") >= 3,
+           "缓存收集到 ≥3 个目录的聚合（实际 %r）" % (obj.get("cacheListings"),))
+        ok(obj.get("cacheListingsOK") is True, "根 / 子目录 / 孙目录三级都有缓存节点")
+        ok(obj.get("cacheSubtreeAggregateOK") is True,
+           "子目录子树聚合正确（含 deep 子目录、文件数 2）")
+        sub_bytes = obj.get("cacheSubtreeBytes")
+        ok(is_num(sub_bytes) and 500000 <= sub_bytes <= 900000,
+           "子目录聚合值含整棵子树（a.bin 300K + deep/b.bin 200K，实际 %r）" % (sub_bytes,))
+        ok(obj.get("cacheSubtreeFiles") == 2,
+           "子目录聚合文件数为 2（实际 %r）" % (obj.get("cacheSubtreeFiles"),))
+        ok(obj.get("cacheHit") is True, "已缓存目录命中（node(for:) 非空）")
+        ok(obj.get("cacheMiss") is True, "未缓存目录正确未命中")
+        ok(obj.get("cacheInvalidated") is True, "invalidate(subtree:) 清掉整棵子树缓存")
+        ok(obj.get("cacheEvicted") is True, "节点数超上限时 LRU 淘汰（evictions ≥ 4）")
+        est = obj.get("cacheEstimatedBytes")
+        cap = obj.get("cacheMaxBytes")
+        ok(is_num(est) and is_num(cap) and est <= cap,
+           "估算内存不超上限（%r ≤ %r）" % (est, cap))
     elif expect == "scan":
         ok(obj.get("mode") == "disk-scan", 'mode 必须为 "disk-scan"（实际：%r）' % (obj.get("mode"),))
         ok(obj.get("ok") is True, "scan 自报 ok=true（error：%r）" % (obj.get("error"),))
