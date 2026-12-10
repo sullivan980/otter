@@ -589,7 +589,17 @@ struct UninstallView: View {
                 OrphanPane(model: orphans)
             }
         }
-        .onAppear { model.autoScanIfRequested() }
+        .onAppear {
+            // 截图/验收钩子：OTTER_UNINSTALL_TAB=orphans 直接进「疑似残留」子页；
+            // OTTER_AUTO_SCAN=orphans 时自动扫描一次（只在显式设置时生效）。
+            let env = ProcessInfo.processInfo.environment
+            if env["OTTER_UNINSTALL_TAB"] == "orphans" { ui.tab = .orphans }
+            if ui.tab == .orphans, env["OTTER_AUTO_SCAN"] == "orphans",
+               !orphans.hasScanned, !orphans.isScanning {
+                orphans.scanOrphans()
+            }
+            model.autoScanIfRequested()
+        }
         .onDisappear {
             model.leaveSection()
             orphans.leaveSection()
