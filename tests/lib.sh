@@ -144,6 +144,9 @@ mapping = {
     "noOnboard": "OTTER_NO_ONBOARD",
     "loginOff": "OTTER_LOGIN_OFF",
     "loginOn": "OTTER_LOGIN_ON",
+    "dedupMode": "OTTER_DEDUP_MODE",
+    "dedupAuto": "OTTER_DEDUP_AUTO",
+    "dedupShowConfirm": "OTTER_DEDUP_SHOW_CONFIRM",
 }
 text = {
     "mainSection": "OTTER_MAIN_SECTION",
@@ -156,6 +159,10 @@ text = {
     "trendPath": "OTTER_TREND_PATH",
     "autoDrill": "OTTER_DISK_AUTO_DRILL",
     "diskIndex": "OTTER_DISK_INDEX",
+    "dedupHoldMs": "OTTER_DEDUP_HOLD_MS",
+    "dedupHoldStage": "OTTER_DEDUP_HOLD_STAGE",
+    "dedupMaxSeconds": "OTTER_DEDUP_MAX_SECONDS",
+    "dedupPath": "OTTER_DEDUP_PATH",
 }
 try:
     obj = json.loads(sys.argv[1])
