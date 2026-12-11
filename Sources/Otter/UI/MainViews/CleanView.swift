@@ -10,6 +10,12 @@ final class CleanViewModel: ObservableObject {
         case idle, scanning, previewed, running, done, failed
     }
 
+    /// C · 证据链排序：默认「安全度 × 可回收字节」，可切回纯大小。
+    enum SortMode: String, Hashable {
+        case safety
+        case size
+    }
+
     @Published private(set) var phase: Phase = .idle
     @Published private(set) var lines: [String] = []
     @Published private(set) var plan: CleanPlan?
@@ -18,10 +24,14 @@ final class CleanViewModel: ObservableObject {
     @Published private(set) var result: CleanResult?
     @Published private(set) var errorText: String?
     @Published private(set) var statusLine: String = ""
+    @Published private(set) var sortMode: SortMode = .safety
     @Published var showConsole = false
 
     private var didAutoScan = false
     private var didCancelRequested = false
+    /// 外部请求（通知「安全清理…」/ otter://clean?preselect=high）：
+    /// 只预勾高置信项，仍停在预览态等人工确认。
+    private var pendingSafetyPreview = false
 
     var serviceReady: Bool { Services.shared.clean != nil }
     var isBusy: Bool { phase == .scanning || phase == .running }
@@ -57,7 +67,69 @@ final class CleanViewModel: ObservableObject {
               ProcessInfo.processInfo.environment["OTTER_AUTO_SCAN"] == "clean",
               serviceReady, phase == .idle else { return }
         didAutoScan = true
+        if ProcessInfo.processInfo.environment["OTTER_CLEAN_PRESELECT"] == "high" {
+            pendingSafetyPreview = true
+        }
         scan()
+    }
+
+    /// 外部预勾选入口（通知动作 / 深链 / 验收钩子）：扫描后只勾高置信项。
+    /// 绝不自动执行清理——扫描完停在预览态。
+    func applyExternalPreselect() {
+        pendingSafetyPreview = true
+        switch phase {
+        case .previewed:
+            applySafetySelection()
+        case .idle, .failed, .done:
+            scan()
+        case .scanning, .running:
+            break
+        }
+    }
+
+    var evidenceSummary: CleanEvidenceSummary {
+        CleanEvidenceSummary(items: plan?.allItems ?? [])
+    }
+
+    /// 分类内条目按当前排序模式展示（不改 plan/勾选状态）。
+    func items(_ category: CleanCategory) -> [CleanItem] {
+        switch sortMode {
+        case .safety: return CleanEvidenceEngine.sortedBySafety(category.items)
+        case .size: return CleanEvidenceEngine.sortedBySize(category.items)
+        }
+    }
+
+    func setSortMode(_ mode: SortMode) {
+        guard sortMode != mode else { return }
+        sortMode = mode
+    }
+
+    /// 默认勾选规则（自测直接断言这条规则）：高 + 中置信默认勾选，低置信必须用户主动勾；
+    /// 系统缓存需要管理员授权，默认不勾（避免一进清理就弹密码框）。
+    static func defaultSelection(_ plan: CleanPlan) -> Set<String> {
+        var keys: Set<String> = []
+        for category in plan.categories where category.id != "system_caches" {
+            for item in category.items where item.confidence != .low {
+                keys.insert("\(category.id)|\(item.id)")
+            }
+        }
+        return keys
+    }
+
+    /// 只勾高置信（系统缓存仍默认不勾），低/中置信留给用户自己判断。
+    private func applySafetySelection() {
+        guard let plan = plan else { return }
+        var keys: Set<String> = []
+        for category in plan.categories where category.id != "system_caches" {
+            for item in category.items where item.confidence == .high {
+                keys.insert(key(category, item))
+            }
+        }
+        selected = keys
+        expanded = Set(plan.categories.filter { !$0.items.isEmpty }.map { $0.id })
+        let summary = evidenceSummary
+        statusLine = L("已按证据链预勾选高置信 \(summary.highCount) 项（\(Fmt.bytes(Double(summary.highBytes)))），请核对后确认清理",
+                       "Pre-selected \(summary.highCount) high-confidence items (\(Fmt.bytes(Double(summary.highBytes)))). Review before cleaning")
     }
 
     /// 结果页「完成」：回到清理首页（未扫描状态），方便继续逛其他分区。
@@ -124,17 +196,21 @@ final class CleanViewModel: ObservableObject {
                     self.plan = plan
                     let withItems = plan.categories.filter { !$0.items.isEmpty }
                     // 系统缓存需要管理员授权，默认不勾选，避免一进清理就弹密码框。
-                    let selectable = withItems.filter { $0.id != "system_caches" }
-                    self.selected = Set(selectable.flatMap { cat in cat.items.map { self.key(cat, $0) } })
+                    // 证据链默认勾选高 + 中置信；低置信（系统前缀 / 活跃使用中）默认不勾。
+                    self.selected = Self.defaultSelection(plan)
                     self.expanded = Set(withItems.map { $0.id })
                     self.phase = .previewed
                     if plan.categories.isEmpty {
                         self.statusLine = L("没有可清理的项目", "Nothing to clean")
+                    } else if self.pendingSafetyPreview {
+                        self.pendingSafetyPreview = false
+                        self.applySafetySelection()
                     } else {
                         let bytes = plan.potentialBytes ?? plan.totalBytes
                         let items = plan.summaryItems ?? plan.categories.reduce(0) { $0 + $1.items.count }
-                        self.statusLine = L("共 \(plan.categories.count) 类 · \(items) 项 · 预计可释放 \(Fmt.bytes(Double(bytes)))",
-                                            "\(plan.categories.count) groups · \(items) items · ~\(Fmt.bytes(Double(bytes))) reclaimable")
+                        let summary = self.evidenceSummary
+                        self.statusLine = L("共 \(plan.categories.count) 类 · \(items) 项 · 预计可释放 \(Fmt.bytes(Double(bytes))) · 高置信 \(summary.highCount) 项",
+                                            "\(plan.categories.count) groups · \(items) items · ~\(Fmt.bytes(Double(bytes))) reclaimable · \(summary.highCount) high-confidence")
                     }
                 case .failure(let error):
                     self.phase = .failed
@@ -221,12 +297,13 @@ final class CleanViewModel: ObservableObject {
         guard plan != nil else { return "" }
         let count = selectedCount()
         let size = Fmt.bytes(Double(selectedBytes()))
+        let evidence = evidenceSummary.text
         if selected.contains(where: { $0.hasPrefix("system_caches|") }) {
-            return L("将把所勾选的 \(count) 项（预计 \(size)）中的普通项移入系统废纸篓，可在废纸篓还原。\n\n系统缓存经管理员授权后将直接删除，不可恢复。\n\n确定继续？",
-                     "Of the \(count) selected items (~\(size)), regular items move to Trash and can be restored.\n\nSystem caches are deleted permanently after admin authorization.\n\nContinue?")
+            return L("将把所勾选的 \(count) 项（预计 \(size)）中的普通项移入系统废纸篓，可在废纸篓还原。\n\n系统缓存经管理员授权后将直接删除，不可恢复。\n\n证据摘要：\(evidence)\n\n确定继续？",
+                     "Of the \(count) selected items (~\(size)), regular items move to Trash and can be restored.\n\nSystem caches are deleted permanently after admin authorization.\n\nEvidence: \(evidence)\n\nContinue?")
         }
-        return L("将把所勾选的 \(count) 项（预计 \(size)）移入系统废纸篓，可在废纸篓还原。\n\n确定继续？",
-                 "Move the \(count) selected items (~\(size)) to Trash. Restorable from Trash.\n\nContinue?")
+        return L("将把所勾选的 \(count) 项（预计 \(size)）移入系统废纸篓，可在废纸篓还原。\n\n证据摘要：\(evidence)\n\n确定继续？",
+                 "Move the \(count) selected items (~\(size)) to Trash. Restorable from Trash.\n\nEvidence: \(evidence)\n\nContinue?")
     }
 
     func run() {
@@ -386,6 +463,13 @@ struct CleanView: View {
             }
         }
         .onAppear { model.autoScanIfRequested() }
+        // 截图/验收钩子：扫描完成后自动弹出确认框，便于抓「证据摘要」这一帧。
+        .onReceive(model.$phase) { phase in
+            if phase == .previewed,
+               ProcessInfo.processInfo.environment["OTTER_CLEAN_SHOW_CONFIRM"] == "1" {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { ui.confirmRun = true }
+            }
+        }
         .alert(L("确认清理？", "Clean?"), isPresented: $ui.confirmRun) {
             Button(L("取消", "Cancel"), role: .cancel) {}
             Button(L("清理", "Clean"), role: .destructive) { model.run() }
@@ -498,23 +582,84 @@ struct CleanView: View {
 
     private var summaryCard: some View {
         PanelCard {
-            HStack(alignment: .center, spacing: DS.xl) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(L("预计可释放", "Reclaimable"))
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                    MetricValue(text: Fmt.bytes(Double(model.displayBytes)), size: 30, tint: .primary)
+            VStack(alignment: .leading, spacing: DS.sm) {
+                HStack(alignment: .center, spacing: DS.xl) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(L("预计可释放", "Reclaimable"))
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        MetricValue(text: Fmt.bytes(Double(model.displayBytes)), size: 30, tint: .primary)
+                    }
+                    Divider().frame(height: 34)
+                    StatChip(title: L("分类", "Groups"), value: "\(model.plan?.categories.count ?? 0)")
+                    StatChip(title: L("条目", "Items"), value: "\(model.displayItemCount)")
+                    StatChip(title: L("已勾选", "Selected"), value: "\(model.selectedCount())")
+                    Spacer(minLength: DS.sm)
+                    Button(model.allSelected ? L("取消全选", "Deselect All") : L("全选", "Select All")) { model.toggleAll() }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
                 }
-                Divider().frame(height: 34)
-                StatChip(title: L("分类", "Groups"), value: "\(model.plan?.categories.count ?? 0)")
-                StatChip(title: L("条目", "Items"), value: "\(model.displayItemCount)")
-                StatChip(title: L("已勾选", "Selected"), value: "\(model.selectedCount())")
-                Spacer(minLength: DS.sm)
-                Button(model.allSelected ? L("取消全选", "Deselect All") : L("全选", "Select All")) { model.toggleAll() }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
+                evidenceSummaryRow
             }
         }
+    }
+
+    /// 证据链摘要：高 / 中 / 低置信的项数与体积 + 排序切换。
+    private var evidenceSummaryRow: some View {
+        let summary = model.evidenceSummary
+        return HStack(spacing: DS.md) {
+            HStack(spacing: 5) {
+                Circle().fill(confidenceTint(.high)).frame(width: 6, height: 6)
+                Text(L("高置信 \(summary.highCount) 项 · \(Fmt.bytes(Double(summary.highBytes)))",
+                       "\(summary.highCount) high · \(Fmt.bytes(Double(summary.highBytes)))"))
+                    .font(.caption2)
+            }
+            .foregroundStyle(.secondary)
+            HStack(spacing: 5) {
+                Circle().fill(confidenceTint(.medium)).frame(width: 6, height: 6)
+                Text(L("中置信 \(summary.mediumCount) 项 · \(Fmt.bytes(Double(summary.mediumBytes)))",
+                       "\(summary.mediumCount) medium · \(Fmt.bytes(Double(summary.mediumBytes)))"))
+                    .font(.caption2)
+            }
+            .foregroundStyle(.secondary)
+            HStack(spacing: 5) {
+                Circle().fill(confidenceTint(.low)).frame(width: 6, height: 6)
+                Text(L("低置信 \(summary.lowCount) 项（默认不勾）", "\(summary.lowCount) low (unchecked)"))
+                    .font(.caption2)
+            }
+            .foregroundStyle(.secondary)
+            Spacer(minLength: DS.sm)
+            Text(L("排序", "Sort")).font(.caption2).foregroundStyle(.tertiary)
+            Picker("", selection: Binding(
+                get: { model.sortMode },
+                set: { model.setSortMode($0) }
+            )) {
+                Text(L("安全度 × 体积", "Safety × size")).tag(CleanViewModel.SortMode.safety)
+                Text(L("体积", "Size")).tag(CleanViewModel.SortMode.size)
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .frame(width: 190)
+            .controlSize(.small)
+        }
+        .padding(.top, 2)
+    }
+
+    private func confidenceTint(_ confidence: CleanConfidence) -> Color {
+        switch confidence {
+        case .high: return Color(nsColor: .systemGreen)
+        case .medium: return Color(nsColor: .systemOrange)
+        case .low: return Color(nsColor: .systemRed)
+        }
+    }
+
+    private func confidenceBadge(_ confidence: CleanConfidence) -> some View {
+        Text(confidence.title)
+            .font(.system(size: 9, weight: .semibold))
+            .foregroundStyle(confidenceTint(confidence))
+            .padding(.horizontal, 5)
+            .padding(.vertical, 1)
+            .background(confidenceTint(confidence).opacity(0.12), in: Capsule())
     }
 
     private func categoryList(_ plan: CleanPlan) -> some View {
@@ -561,6 +706,13 @@ struct CleanView: View {
                 Text(LC(category.items.count, "项", "item", "items"))
                     .font(.caption)
                     .foregroundStyle(.tertiary)
+                let summary = CleanEvidenceSummary(items: category.items)
+                if summary.highCount > 0 || summary.mediumCount > 0 || summary.lowCount > 0 {
+                    Text(L("高 \(summary.highCount) · 中 \(summary.mediumCount) · 低 \(summary.lowCount)",
+                           "H \(summary.highCount) · M \(summary.mediumCount) · L \(summary.lowCount)"))
+                        .font(.system(size: 10))
+                        .foregroundStyle(.tertiary)
+                }
                 Spacer(minLength: DS.sm)
                 if category.items.isEmpty {
                     Text(L("无可清理", "Nothing to clean"))
@@ -582,8 +734,9 @@ struct CleanView: View {
             if expanded && !category.items.isEmpty {
                 Rectangle().fill(DS.divider).frame(height: DS.hairline)
                 VStack(spacing: 0) {
-                    ForEach(category.items) { item in
-                        HStack(spacing: DS.sm) {
+                    ForEach(model.items(category)) { item in
+                        // 每项：勾选 + 名称 + 置信档 + 体积，第二行是证据文案。
+                        HStack(alignment: .top, spacing: DS.sm) {
                             Toggle("", isOn: Binding(
                                 get: { model.isSelected(category, item) },
                                 set: { _ in model.toggle(category, item) }
@@ -591,15 +744,34 @@ struct CleanView: View {
                             .toggleStyle(.checkbox)
                             .labelsHidden()
                             .padding(.leading, 22)
-                            Text(item.label)
-                                .font(.callout)
-                                .lineLimit(1)
-                                .truncationMode(.middle)
-                            Spacer(minLength: DS.sm)
-                            Text(Fmt.bytes(Double(item.bytes)))
-                                .font(.system(size: 11.5, design: .monospaced))
-                                .foregroundStyle(.secondary)
-                                .monospacedDigit()
+                            .padding(.top, 2)
+                            VStack(alignment: .leading, spacing: 1) {
+                                HStack(spacing: DS.sm) {
+                                    Text(item.label)
+                                        .font(.callout)
+                                        .lineLimit(1)
+                                        .truncationMode(.middle)
+                                    confidenceBadge(item.confidence)
+                                    if item.isActive {
+                                        Text(L("活跃", "Active"))
+                                            .font(.system(size: 9, weight: .medium))
+                                            .foregroundStyle(.secondary)
+                                            .padding(.horizontal, 4)
+                                            .padding(.vertical, 1)
+                                            .background(DS.fill, in: Capsule())
+                                    }
+                                    Spacer(minLength: DS.sm)
+                                    Text(Fmt.bytes(Double(item.bytes)))
+                                        .font(.system(size: 11.5, design: .monospaced))
+                                        .foregroundStyle(.secondary)
+                                        .monospacedDigit()
+                                }
+                                Text(item.evidence)
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(2)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
                         }
                         .padding(.horizontal, DS.md)
                         .padding(.vertical, 5)

@@ -18,6 +18,10 @@ func bootstrapServices() {
     if env["OTTER_UNINSTALL_TEST_REMOVE_AFTER_TRASH"] == "1" {
         UninstallService.testRemoveAfterTrash = true
     }
+    // 清理分区证据链的 fixture home（截图/人工验收用；只读，不执行清理）。
+    if let cleanHome = env["OTTER_CLEAN_TEST_HOME"], !cleanHome.isEmpty {
+        NativeCleanService.testHome = cleanHome
+    }
 
     let v = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "?"
     OtterLog.shared.add("启动 Otter v\(v)")
@@ -48,7 +52,8 @@ private func importLaunchEnvironmentArguments() {
 // - disk-scan：扫描 OTTER_DISK_PATH（默认用户主目录）并输出总量 + 前 10 项；
 // - uninstall：列出真实应用并扫描第一个应用的关联残留；
 // - uninstall-fixture：在 /tmp 自建假 app + 假 home 残留，验证「枚举 → 扫描 → 移入废纸篓」；
-// - orphans-fixture：在 /tmp 自建假 home 三类目录（可匹配 / 不可匹配 / 系统前缀），验证孤儿分级。
+// - orphans-fixture：在 /tmp 自建假 home 三类目录（可匹配 / 不可匹配 / 系统前缀），验证孤儿分级；
+// - evidence：/tmp fixture 验证证据链（置信档 / 孤儿 / 证据串 / 排序 / 耗时增幅）。
 
 func runSelfTest(mode: String) {
     switch mode {
@@ -95,6 +100,10 @@ func runSelfTest(mode: String) {
         runSelfTestSampling()
     case "sentinel-demo":
         runSelfTestSentinelDemo()
+    case "evidence":
+        runSelfTestEvidence()
+    case "evidence-demo":
+        runSelfTestEvidenceDemo()
     default:
         emitSelfTestJSON(["mode": mode, "ok": false, "error": "未知自测模式"])
     }
@@ -971,7 +980,7 @@ private func runSelfTestMenuBarImage() {
 // MARK: - 输出工具
 
 /// 等待一次带 completion 的异步回调（自测专用，超时返回 nil）。
-private func waitForAsync<T>(timeout: TimeInterval,
+func waitForAsync<T>(timeout: TimeInterval,
                              _ body: (@escaping (T) -> Void) -> Void) -> T? {
     let semaphore = DispatchSemaphore(value: 0)
     var value: T?

@@ -6,6 +6,22 @@ struct CleanItem: Identifiable, Hashable {
     let id: String
     let label: String
     let bytes: Int64
+
+    // MARK: C · 证据链（默认值让旧构造点保持可用）
+    /// 置信档：高 / 中 / 低（低置信默认不勾选）。
+    var confidence: CleanConfidence = .high
+    /// 排序安全度（0…1），排序键 = score × bytes。
+    var score: Double = CleanConfidence.high.weight
+    /// 冷数据字节：Σ bytes·e^(−age/60 天)。
+    var coldBytes: Int64 = 0
+    /// 距最近一次内容修改的天数（不用 atime）。
+    var ageDays: Int = 0
+    /// 名称/bundleId 匹配不到任何已装应用（D4 同一套规则）。
+    var isOrphan: Bool = false
+    /// DiskTrend 显示该目录仍在增长（降一档并标注）。
+    var isActive: Bool = false
+    /// 一行证据文案（模板渲染，中英双语）。
+    var evidence: String = ""
 }
 
 struct CleanCategory: Identifiable, Hashable {
@@ -24,6 +40,11 @@ struct CleanPlan {
     /// mole 摘要里的条目数（可空）。
     var summaryItems: Int?
     let rawText: String
+
+    /// C · 证据链：全部条目（摘要/排序用）。
+    var allItems: [CleanItem] { categories.flatMap { $0.items } }
+    /// 高/中/低置信的项数与体积（确认弹窗证据摘要用）。
+    var evidenceSummary: CleanEvidenceSummary { CleanEvidenceSummary(items: allItems) }
 }
 
 struct CleanProgress {

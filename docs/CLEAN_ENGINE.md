@@ -17,6 +17,21 @@
 - 按勾选条目执行；普通项移入系统废纸篓（Finder 可恢复，清空废纸篓才真正释放磁盘）。
 - 系统缓存需要一次管理员授权（osascript），默认不勾选；`PrivilegedCleaner` 只接受 `/Library/Caches/` 下的路径，拒绝 `..`、符号链接与白名单路径。
 
+## 证据链（C 波次）
+清理预览从「列表 + 大小」升级为「每项给证据、按安全度排序」：
+
+- **特征采集**：扫描时批量 prefetch `contentModificationDate` / `creationDate`（不用 atime），
+  每项计算 `coldBytes = bytes·e^(−age/60 天)`。
+- **孤儿判定**：复用卸载分区的 `ResidueMatching` 规则（bundleId / 名称 / TeamID 前缀），
+  匹配不到 /Applications 与 ~/Applications 的任何已装应用 → 孤儿，置信 0.95，
+  证据写「所属应用 X 已被卸载」。
+- **规则先验**：废纸篓 1.0 / 用户缓存 0.9 / DerivedData·模拟器·npm·gradle 0.85 / 日志 0.8；
+  系统前缀（com.apple.* 等）按低置信处理。
+- **活跃度**：DiskTrend 显示该目录仍在单调增长 → 降一档并标「活跃使用中」。
+- **输出**：高/中/低三档 + 每项一行证据；默认排序「安全度 × 可回收字节」，
+  可切回纯体积；确认弹窗附高/中/低证据摘要，低置信默认不勾选。
+- **红线不变**：永不自动删；白名单、二次确认、系统废纸篓语义与执行路径完全不动。
+
 ## 卸载
 - 应用列表来自 /Applications、~/Applications。
 - 残留：应用本体、Caches、Preferences、Application Support、Logs、

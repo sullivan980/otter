@@ -20,6 +20,24 @@ enum CleanServiceError: LocalizedError {
 final class NativeCleanService: CleanServicing {
     var callbackQueue: DispatchQueue = .main
 
+    /// 自测/验收用：把 home 指向 /tmp fixture，绝不扫描真实 ~/Library（与卸载分区同性质）。
+    static var testHome: String?
+    /// 自测/验收用：显式指定磁盘趋势文件；生产读 OTTER_TREND_PATH 或默认位置。
+    static var testTrendFileURL: URL?
+    private static let identityLock = NSLock()
+    private static var identityCache: AppIdentities?
+    private static var identityCachedAt: Date?
+    private static let identityTTL: TimeInterval = 60
+    /// 扫描耗时对比基准：关掉证据链采集（只保留「列表 + 大小」旧行为）。
+    /// 生产默认开；OTTER_CLEAN_EVIDENCE=off 仅供同口径耗时对照。
+    var evidenceEnabled = true
+
+    init() {
+        evidenceEnabled = ProcessInfo.processInfo.environment["OTTER_CLEAN_EVIDENCE"] != "off"
+    }
+
+    private var homeDirectory: String { Self.testHome ?? NSHomeDirectory() }
+
     private let lock = NSLock()
     private var cancelled = false
     private var running = false
@@ -30,14 +48,18 @@ final class NativeCleanService: CleanServicing {
         let roots: [URL]
         let children: Bool   // true: 清理 root 下每一项；false: 清理 root 本身
         var requiresRoot: Bool = false
+        /// 条目名是否可能对应「已卸载应用的残留」（只对 ~/Library 约定目录判定孤儿）。
+        var orphanEligible: Bool = false
     }
 
     private func specs() -> [Spec] {
-        let home = NSHomeDirectory()
+        let home = homeDirectory
         func u(_ p: String) -> URL { URL(fileURLWithPath: p.replacingOccurrences(of: "~", with: home)) }
-        return [
-            Spec(id: "user_caches", title: L("用户缓存", "User Caches"), roots: [u("~/Library/Caches")], children: true),
-            Spec(id: "user_logs", title: L("用户日志", "User Logs"), roots: [u("~/Library/Logs")], children: true),
+        var list: [Spec] = [
+            Spec(id: "user_caches", title: L("用户缓存", "User Caches"), roots: [u("~/Library/Caches")],
+                 children: true, orphanEligible: true),
+            Spec(id: "user_logs", title: L("用户日志", "User Logs"), roots: [u("~/Library/Logs")],
+                 children: true, orphanEligible: true),
             Spec(id: "trash", title: L("废纸篓", "Trash"), roots: [u("~/.Trash")], children: true),
             Spec(id: "xcode", title: L("Xcode 缓存", "Xcode Caches"), roots: [
                 u("~/Library/Developer/Xcode/DerivedData"),
@@ -47,9 +69,14 @@ final class NativeCleanService: CleanServicing {
                 u("~/.npm/_cacache"),
                 u("~/.gradle/caches"),
             ], children: false),
-            Spec(id: "system_caches", title: L("系统缓存（需授权）", "System Caches (Admin)"),
-                 roots: [URL(fileURLWithPath: "/Library/Caches")], children: true, requiresRoot: true),
         ]
+        // fixture 模式不碰真实 /Library（系统缓存需要提权，自测也不该弹授权框）。
+        if Self.testHome == nil {
+            list.append(Spec(id: "system_caches", title: L("系统缓存（需授权）", "System Caches (Admin)"),
+                             roots: [URL(fileURLWithPath: "/Library/Caches")], children: true,
+                             requiresRoot: true))
+        }
+        return list
     }
 
     // MARK: - 预览
@@ -59,37 +86,113 @@ final class NativeCleanService: CleanServicing {
         cancelled = false
         let fm = FileManager.default
         let specs = self.specs()
+        let evidenceEnabled = self.evidenceEnabled
+
+        // 证据链的一次性准备（已装应用清单 + 趋势文件）与逐项体积扫描**并行**：
+        // 两者都只做一次，且体积扫描通常更贵，重叠后总耗时增幅主要只剩内存里的判定成本。
+        final class EvidencePrep {
+            var identities: AppIdentities?
+            var activity = CleanActivityIndex(snapshots: [], now: Date())
+        }
 
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             guard let self = self else { return }
-            var categories: [CleanCategory] = []
+            let startedAt = Date()
+            let now = Date()
+            let prep = EvidencePrep()
+            let prepGroup = DispatchGroup()
+            if evidenceEnabled {
+                prepGroup.enter()
+                DispatchQueue.global(qos: .utility).async {
+                    prep.identities = self.loadInstalledIdentities()
+                    prep.activity = CleanActivityIndex.load(fileURL: self.trendFileURL, now: now)
+                    prepGroup.leave()
+                }
+            }
+
+            // 第一遍：只做体积 + prefetch 元数据（contentsOfDirectory 一次性取回 mtime/creationDate）。
+            // 批量 prefetch 的意义就在这一遍：后面 evidence 只读缓存值，不再单独 stat。
+            struct Pending {
+                let url: URL
+                let bytes: Int64
+                let modified: Date?
+                let created: Date?
+            }
+            struct Bucket {
+                let spec: Spec
+                var items: [Pending] = []
+            }
+            var buckets: [Bucket] = []
             let whitelist = WhitelistStore.shared
+            let keys: [URLResourceKey] = [.contentModificationDateKey, .creationDateKey,
+                                          .isDirectoryKey, .isRegularFileKey]
             for spec in specs {
                 if self.isCancelled() { break }
                 self.deliver { onLine(L("扫描 \(spec.title)…", "Scanning \(spec.title)…")) }
-                var items: [CleanItem] = []
-                var total: Int64 = 0
+                var bucket = Bucket(spec: spec)
                 for root in spec.roots {
                     var isDir: ObjCBool = false
                     guard fm.fileExists(atPath: root.path, isDirectory: &isDir), isDir.boolValue else { continue }
                     let targets: [URL]
                     if spec.children {
                         targets = ((try? fm.contentsOfDirectory(at: root,
-                                                                 includingPropertiesForKeys: nil,
+                                                                 includingPropertiesForKeys: keys,
                                                                  options: [.skipsHiddenFiles])) ?? [])
                     } else {
                         targets = [root]
                     }
                     for url in targets.prefix(120) {
+                        if self.isCancelled() { break }
                         if whitelist.contains(url.path) { continue }
                         let bytes = FileTrash.allocatedSize(of: url)
                         guard bytes > 0 else { continue }
-                        items.append(CleanItem(id: url.path, label: url.lastPathComponent, bytes: bytes))
-                        total += bytes
+                        let values = try? url.resourceValues(forKeys: Set(keys))
+                        bucket.items.append(Pending(url: url, bytes: bytes,
+                                                    modified: values?.contentModificationDate,
+                                                    created: values?.creationDate))
                     }
                 }
-                items.sort { $0.bytes > $1.bytes }
-                categories.append(CleanCategory(id: spec.id, title: spec.title, bytes: total, items: items))
+                buckets.append(bucket)
+            }
+
+            prepGroup.wait()
+
+            // 第二遍：内存里算证据（每项 O(1) 字符串/指数运算），再按安全度排序。
+            var categories: [CleanCategory] = []
+            for bucket in buckets {
+                var items: [CleanItem] = []
+                for pending in bucket.items {
+                    var item = CleanItem(id: pending.url.path,
+                                         label: pending.url.lastPathComponent,
+                                         bytes: pending.bytes)
+                    if evidenceEnabled {
+                        // 只读 contentModificationDate / creationDate；**不用 atime**（APFS 不可靠）。
+                        let evidence = CleanEvidenceEngine.evaluate(CleanEvidenceEngine.Input(
+                            categoryID: bucket.spec.id,
+                            name: item.label,
+                            path: pending.url.path,
+                            bytes: pending.bytes,
+                            contentModified: pending.modified,
+                            created: pending.created,
+                            now: now,
+                            installed: bucket.spec.orphanEligible ? prep.identities : nil,
+                            isActive: prep.activity.isGrowing(pending.url.path)))
+                        item.confidence = evidence.confidence
+                        item.score = evidence.score
+                        item.coldBytes = evidence.coldBytes
+                        item.ageDays = evidence.ageDays
+                        item.isOrphan = evidence.isOrphan
+                        item.isActive = evidence.isActive
+                        item.evidence = evidence.text
+                    }
+                    items.append(item)
+                }
+                // 默认排序：安全度 × 可回收字节（纯体积排序由 UI 切换）。
+                items = evidenceEnabled ? CleanEvidenceEngine.sortedBySafety(items)
+                                        : CleanEvidenceEngine.sortedBySize(items)
+                let total = items.reduce(Int64(0)) { $0 + $1.bytes }
+                categories.append(CleanCategory(id: bucket.spec.id, title: bucket.spec.title,
+                                                bytes: total, items: items))
             }
             self.end()
             let raw = categories.map { "➤ \($0.title) \($0.bytes)" }.joined(separator: "\n")
@@ -97,8 +200,60 @@ final class NativeCleanService: CleanServicing {
                                  potentialBytes: categories.reduce(0) { $0 + $1.bytes },
                                  summaryItems: categories.reduce(0) { $0 + $1.items.count },
                                  rawText: raw)
+            OtterLog.shared.add("清理预览完成：\(plan.summaryItems ?? 0) 项，\(Int(Date().timeIntervalSince(startedAt) * 1000))ms")
             self.deliver { completion(.success(plan)) }
         }
+    }
+
+    /// 已装应用身份集合（复用卸载分区的枚举 + AppIdentities 匹配）。
+    /// 用私有队列 + 信号量把异步枚举变成一次性同步等待；超时/失败返回 nil，
+    /// 证据链降级为「不判孤儿」，绝不因为拿不到应用清单而误伤。
+    private func loadInstalledIdentities() -> AppIdentities? {
+        // 60s 缓存：连续「重新扫描」不重复枚举 /Applications。
+        // 保守方向：应用在窗口内卸载时，残留会短暂按「已装」处理（少报孤儿，不会多删）。
+        Self.identityLock.lock()
+        if let cached = Self.identityCache, let at = Self.identityCachedAt,
+           Date().timeIntervalSince(at) < Self.identityTTL {
+            Self.identityLock.unlock()
+            return cached
+        }
+        Self.identityLock.unlock()
+
+        let service = UninstallService()
+        service.callbackQueue = DispatchQueue(label: "com.ottermac.clean.identities", qos: .userInitiated)
+        let semaphore = DispatchSemaphore(value: 0)
+        var identities: AppIdentities?
+        service.listApps { result in
+            if case .success(let apps) = result {
+                identities = AppIdentities(apps: apps)
+            }
+            semaphore.signal()
+        }
+        _ = semaphore.wait(timeout: .now() + 8)
+        if let identities = identities {
+            Self.identityLock.lock()
+            Self.identityCache = identities
+            Self.identityCachedAt = Date()
+            Self.identityLock.unlock()
+        }
+        return identities
+    }
+
+    /// 自测/验收用：清空已装应用缓存（fixture 切换 home 时避免串味）。
+    static func resetIdentityCache() {
+        identityLock.lock()
+        identityCache = nil
+        identityCachedAt = nil
+        identityLock.unlock()
+    }
+
+    /// 磁盘趋势文件：fixture 显式注入 > 验收环境变量 > 默认位置。
+    private var trendFileURL: URL? {
+        if let url = Self.testTrendFileURL { return url }
+        if let raw = ProcessInfo.processInfo.environment["OTTER_TREND_PATH"], !raw.isEmpty {
+            return URL(fileURLWithPath: raw)
+        }
+        return DiskTrendStore.defaultFileURL()
     }
 
     // MARK: - 执行
