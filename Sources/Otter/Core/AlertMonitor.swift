@@ -19,12 +19,15 @@ struct AlertConfig {
     var maxSampleGap: Double
 
     static func current() -> AlertConfig {
-        AlertConfig(duration: Prefs.shared.alertDuration,
-                    cooldown: Prefs.shared.alertCooldown,
-                    cpu: Prefs.shared.alertCPU,
-                    mem: Prefs.shared.alertMem,
-                    disk: Prefs.shared.alertDisk,
-                    maxSampleGap: max(15, Prefs.shared.sampleInterval * 3))
+        // 采样节拍可能是自适应的（P5：隐藏态 5s→30s），空档上限必须跟着节拍走，
+        // 否则 30s 一拍会被误判成「采样空档」而反复重置持续计时，告警永远不发。
+        let cadence = max(Prefs.shared.sampleInterval, AdaptiveSampling.shared.currentInterval)
+        return AlertConfig(duration: Prefs.shared.alertDuration,
+                           cooldown: Prefs.shared.alertCooldown,
+                           cpu: Prefs.shared.alertCPU,
+                           mem: Prefs.shared.alertMem,
+                           disk: Prefs.shared.alertDisk,
+                           maxSampleGap: max(15, cadence * 2.5))
     }
 }
 
@@ -37,6 +40,12 @@ struct AlertConfig {
 /// - 采样空档保护：暂停采集 / 关闭再打开告警后，若距上次观测超过 `maxSampleGap`，
 ///   重新计时，避免打开开关立刻弹出历史告警；
 /// - 通知正文带上「已持续 N 秒」，让用户知道是持续性问题而不是瞬时峰值。
+///
+/// 规则类型（`kind`）：
+/// - `cpu` / `mem` / `disk`：全局静态阈值（安全下限，保留不变）；
+/// - `proc_baseline` / `system_baseline`：P2 哨兵的「基线偏差」规则，走同一个
+///   `track(key:active:...)` 通道，因此天然继承上面的持续时长 / 冷却 / 空档保护语义；
+///   哨兵用独立实例持有自己的 key，避免和静态阈值抢状态。
 final class AlertMonitor {
     static let shared = AlertMonitor()
 
@@ -54,6 +63,43 @@ final class AlertMonitor {
 
     /// 是否还有累计状态（关闭告警时用它判断要不要 reset，避免每 tick 都清表）。
     var hasState: Bool { !since.isEmpty || !lastFired.isEmpty || !lastSeen.isEmpty }
+
+    /// 通用规则通道：`active` 连续成立 `duration` 秒后返回 true，冷却期内不重复。
+    ///
+    /// 这是 D3 语义的唯一实现点：静态阈值与哨兵基线规则都走这里，不允许各写一套。
+    @discardableResult
+    func track(key: String, active: Bool, now: Date, duration: Double,
+               cooldown: Double, maxSampleGap: Double) -> Bool {
+        // 采样空档保护：超过 maxSampleGap 才来的新样本，之前的持续计时作废。
+        if let last = lastSeen[key], now.timeIntervalSince(last) > maxSampleGap {
+            since[key] = nil
+        }
+        lastSeen[key] = now
+
+        guard active else {
+            since[key] = nil
+            return false
+        }
+        if since[key] == nil { since[key] = now }
+        guard let start = since[key] else { return false }
+        guard now.timeIntervalSince(start) >= duration else { return false }
+        if let last = lastFired[key], now.timeIntervalSince(last) < cooldown { return false }
+        lastFired[key] = now
+        return true
+    }
+
+    /// 某条规则已经持续了多少秒（通知正文用）；没有计时返回 0。
+    func sustained(key: String, now: Date) -> Double {
+        guard let start = since[key] else { return 0 }
+        return max(0, now.timeIntervalSince(start))
+    }
+
+    /// 清掉某前缀的所有计时（进程退场时用，避免 key 永久堆积）。
+    func clear(prefix: String) {
+        since = since.filter { !$0.key.hasPrefix(prefix) }
+        lastFired = lastFired.filter { !$0.key.hasPrefix(prefix) }
+        lastSeen = lastSeen.filter { !$0.key.hasPrefix(prefix) }
+    }
 
     @discardableResult
     func evaluate(_ m: SystemMetrics, now: Date = Date()) -> [AlertEvent] {
@@ -76,25 +122,13 @@ final class AlertMonitor {
              L("磁盘占用持续高于 \(Int(config.disk))%", "Disk usage has stayed above \(Int(config.disk))%")),
         ]
         for (id, value, threshold, title, bodyPrefix) in checks {
-            // 采样空档保护：超过 maxSampleGap 才来的新样本，之前的持续计时作废。
-            if let last = lastSeen[id], now.timeIntervalSince(last) > config.maxSampleGap {
-                since[id] = nil
-            }
-            lastSeen[id] = now
-
-            if value >= threshold {
-                if since[id] == nil { since[id] = now }
-                guard let start = since[id] else { continue }
-                guard now.timeIntervalSince(start) >= config.duration else { continue }
-                if let last = lastFired[id], now.timeIntervalSince(last) < config.cooldown { continue }
-                lastFired[id] = now
-                let sustained = max(0, Int(now.timeIntervalSince(start).rounded()))
-                let detail = L("（已持续 \(sustained) 秒，当前 \(Fmt.percent(value))）",
-                               " (sustained \(sustained)s, now \(Fmt.percent(value)))")
-                events.append(AlertEvent(kind: id, title: title, body: bodyPrefix + detail))
-            } else {
-                since[id] = nil
-            }
+            guard track(key: id, active: value >= threshold, now: now,
+                        duration: config.duration, cooldown: config.cooldown,
+                        maxSampleGap: config.maxSampleGap) else { continue }
+            let sustained = Int(sustained(key: id, now: now).rounded())
+            let detail = L("（已持续 \(sustained) 秒，当前 \(Fmt.percent(value))）",
+                           " (sustained \(sustained)s, now \(Fmt.percent(value)))")
+            events.append(AlertEvent(kind: id, title: title, body: bodyPrefix + detail))
         }
         return events
     }

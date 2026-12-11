@@ -19,6 +19,14 @@ struct SettingsView: View {
     @State private var showIcon: Bool = Prefs.shared.menuBarShowIcon
     @State private var colorByLoad: Bool = Prefs.shared.colorByLoad
 
+    /// P2 海獭哨兵：学习状态由哨兵在后台采样后发布（@Published），这里只读。
+    @ObservedObject private var sentinelStatus = SentinelStatusModel.shared
+    @State private var sentinelEnabled: Bool = Prefs.shared.sentinelEnabled
+    @State private var sentinelProcess: Bool = Prefs.shared.sentinelProcessEnabled
+    @State private var sentinelSystem: Bool = Prefs.shared.sentinelSystemEnabled
+    @State private var sentinelCadence: Double = Prefs.shared.sentinelCadence
+    @State private var adaptiveSampling: Bool = Prefs.shared.adaptiveSampling
+
     @State private var alertsEnabled: Bool = Prefs.shared.alertsEnabled
     @State private var alertCPU: Double = Prefs.shared.alertCPU
     @State private var alertMem: Double = Prefs.shared.alertMem
@@ -37,6 +45,7 @@ struct SettingsView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: DS.xl) {
                     monitoringGroup
+                    sentinelGroup
                     alertsGroup
                     generalGroup
                     batteryGroup
@@ -95,6 +104,15 @@ struct SettingsView: View {
 
             rowSeparator
 
+            // P5：隐藏态按 novelty 自动 1–30s 调频；关掉退回固定空闲间隔。
+            toggleRow(L("空闲自适应降频（1–30s）", "Adaptive idle sampling (1–30s)"), $adaptiveSampling) { v in
+                Prefs.shared.adaptiveSampling = v
+                AdaptiveSampling.shared.reset()
+                NotificationCenter.default.post(name: ShellPrefs.changedNotification, object: nil)
+            }
+
+            rowSeparator
+
             settingRow(L("菜单栏指标", "Menu Bar Metrics")) {
                 HStack(spacing: DS.md) {
                     metricToggle("CPU", $showCPU) { Prefs.shared.showCPU = $0 }
@@ -149,6 +167,79 @@ struct SettingsView: View {
                 save(v)
                 NotificationCenter.default.post(name: ShellPrefs.changedNotification, object: nil)
             }
+    }
+
+    // MARK: - 海獭哨兵（P2 每进程基线）
+
+    private var sentinelGroup: some View {
+        settingsGroup(L("海獭哨兵（每进程基线）", "Otter Sentinel (Per-Process Baseline)")) {
+            toggleRow(L("按每个进程自己的平时水平告警",
+                        "Alert on each process's own normal level"), $sentinelEnabled) { v in
+                Prefs.shared.sentinelEnabled = v
+                if v {
+                    NotificationCenter.default.post(name: ShellPrefs.changedNotification, object: nil)
+                } else {
+                    // 关掉总开关：清空跟踪状态，零采样开销、零常驻内存。
+                    ProcessSentinel.shared.reset()
+                }
+            }
+            if sentinelEnabled {
+                rowSeparator
+                toggleRow(L("进程基线偏差（它今天和平时不一样）",
+                            "Process baseline deviation"), $sentinelProcess) { v in
+                    Prefs.shared.sentinelProcessEnabled = v
+                }
+                rowSeparator
+                toggleRow(L("整机基线偏差（整台机器和平时不一样）",
+                            "System baseline deviation"), $sentinelSystem) { v in
+                    Prefs.shared.sentinelSystemEnabled = v
+                }
+                rowSeparator
+                settingRow(L("学习期快照节拍", "Snapshot cadence")) {
+                    Picker("", selection: $sentinelCadence) {
+                        Text(L("15 秒（推荐）", "15s (Recommended)")).tag(15.0)
+                        Text(L("1 分钟", "1 min")).tag(60.0)
+                        Text(L("5 分钟", "5 min")).tag(300.0)
+                        Text(L("15 分钟", "15 min")).tag(900.0)
+                    }
+                    .pickerStyle(.menu)
+                    .labelsHidden()
+                    .frame(width: 150)
+                    .onChange(of: sentinelCadence) { v in
+                        Prefs.shared.sentinelCadence = v
+                        NotificationCenter.default.post(name: ShellPrefs.changedNotification, object: nil)
+                    }
+                }
+                rowSeparator
+                sentinelStatusRow
+                Text(L("只看「它自己平时什么样」：每条进程样本 240 个（15s 拍约 1 小时）前静默，报警后基线冻结 5 分钟防止被异常带跑。关掉后零采样开销。",
+                       "Only compares a process with its own normal: silent until 240 samples (~1h at 15s), baseline frozen for 5 min after an alert. Zero sampling cost when off."))
+                    .font(.caption2)
+                    .foregroundStyle(.tertiary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.top, DS.xs)
+            }
+        }
+    }
+
+    /// 学习状态行：`哨兵学习中 12/24` + 样本进度。
+    private var sentinelStatusRow: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            HStack(spacing: DS.sm) {
+                Image(systemName: sentinelStatus.isLearning ? "hourglass" : "checkmark.seal")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+                Text(sentinelStatus.summary)
+                    .font(.callout)
+                Spacer(minLength: DS.sm)
+            }
+            Text(sentinelStatus.detail)
+                .font(.system(size: 11, design: .monospaced))
+                .monospacedDigit()
+                .foregroundStyle(.secondary)
+        }
+        .frame(minHeight: 26)
+        .padding(.vertical, 4)
     }
 
     // MARK: - 阈值告警
