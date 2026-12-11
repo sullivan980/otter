@@ -18,11 +18,13 @@ final class DiskViewModel: ObservableObject {
     enum ViewMode: String, CaseIterable, Identifiable {
         case items
         case largeFiles
+        case duplicates
         var id: String { rawValue }
         var title: String {
             switch self {
             case .items: return L("项目", "Items")
             case .largeFiles: return L("大文件", "Large Files")
+            case .duplicates: return L("重复大文件", "Duplicates")
             }
         }
     }
@@ -54,6 +56,8 @@ final class DiskViewModel: ObservableObject {
     /// D5：按目录路径缓存 walk 聚合结果（子树聚合值），下钻/返回/面包屑跳转命中即秒开。
     /// 只在主线程读写；离开分区（leaveSection）整体释放。
     let cache = DiskCache()
+    /// P6：重复大文件（纯按需；只有进入「重复大文件」并点开始才会读文件内容）。
+    let dedup = DedupViewModel()
 
     // MARK: P1/P3：目录索引 + 空间编年史
     let index: DiskIndex
@@ -140,6 +144,8 @@ final class DiskViewModel: ObservableObject {
         _ = nextGeneration()
         isScanning = false
         cache.removeAll()
+        // P6：离开分区释放去重结果与在途扫描，不留后台任务。
+        dedup.leaveSection()
     }
 
     func drill(_ entry: DiskEntry) {
@@ -204,6 +210,7 @@ final class DiskViewModel: ObservableObject {
     private func startFullScan(url: URL) {
         let generation = nextGeneration()
         scannedPath = url.path
+        dedup.resetIfRootChanged(url.path)
         if !breadcrumb.isEmpty { breadcrumb[breadcrumb.count - 1] = url.path }
         isScanning = true
         stopped = false
@@ -216,7 +223,7 @@ final class DiskViewModel: ObservableObject {
         totalFiles = 0
         truncated = false
         progressText = L("准备扫描…", "Preparing…")
-        viewMode = .items
+        if viewMode != .duplicates { viewMode = .items }
         let threshold = largeFileThreshold
 
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
@@ -253,6 +260,7 @@ final class DiskViewModel: ObservableObject {
     private func startIndexedScan(url: URL) {
         let generation = nextGeneration()
         scannedPath = url.path
+        dedup.resetIfRootChanged(url.path)
         if !breadcrumb.isEmpty { breadcrumb[breadcrumb.count - 1] = url.path }
         isScanning = true
         stopped = false
@@ -265,7 +273,7 @@ final class DiskViewModel: ObservableObject {
         totalFiles = 0
         truncated = false
         progressText = L("校验目录索引…", "Verifying directory index…")
-        viewMode = .items
+        if viewMode != .duplicates { viewMode = .items }
 
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             guard let self = self else { return }
@@ -434,6 +442,7 @@ final class DiskViewModel: ObservableObject {
     private func applyCached(_ node: DiskCache.Node, path: String) {
         _ = nextGeneration()   // 作废任何在途扫描
         scannedPath = path
+        dedup.resetIfRootChanged(path)
         if !breadcrumb.isEmpty { breadcrumb[breadcrumb.count - 1] = path }
         isScanning = false
         stopped = false
@@ -796,8 +805,8 @@ struct DiskView: View {
     var body: some View {
         VStack(spacing: 0) {
             SectionHeader(title: L("磁盘", "Disk"),
-                          subtitle: L("只读分析目录占用，按大小找出大文件与大目录，可逐层下钻；不会删除或移动任何文件。",
-                                      "Read-only usage analysis. Find large files and folders and drill down; nothing is deleted or moved.")) {
+                          subtitle: L("分析目录占用、按大小找出大文件与大目录，可逐层下钻；重复大文件只在二次确认后移入系统废纸篓。",
+                                      "Analyze usage, find large files and folders and drill down. Duplicates are only moved to Trash after your confirmation.")) {
                 HStack(spacing: DS.sm) {
                     if model.isScanning {
                         ProgressView().controlSize(.small)
@@ -831,26 +840,27 @@ struct DiskView: View {
                 }
                 pathBar
                 breadcrumbBar
-                if model.isScanning {
+                viewModeBar
+                if model.isScanning && model.viewMode != .duplicates {
                     scanningBanner
                 }
                 if let error = model.errorText {
                     StatusBanner(kind: .warning, title: error)
                 }
-                if model.truncated && !model.isScanning {
+                if model.truncated && !model.isScanning && model.viewMode != .duplicates {
                     StatusBanner(kind: .info,
                                  title: L("结果可能不完整", "Results may be incomplete"),
                                  message: L("已达到 \(model.maxFiles) 个文件的扫描上限；可先进入子目录再扫描。",
                                             "Reached the \(model.maxFiles)-file limit; scan a subfolder instead."))
                 }
-                if model.stopped && !model.isScanning {
+                if model.stopped && !model.isScanning && model.viewMode != .duplicates {
                     StatusBanner(kind: .info,
                                  title: L("扫描已停止", "Scan stopped"),
                                  message: L("未保留部分结果；可重新扫描或换一个目录。",
                                             "Partial results were discarded. Rescan or pick another folder."),
                                  actionTitle: L("重新扫描", "Rescan")) { model.rescan() }
                 }
-                if !model.entries.isEmpty && !model.isScanning {
+                if model.viewMode != .duplicates && !model.entries.isEmpty && !model.isScanning {
                     summaryBar
                 }
                 listArea
@@ -859,8 +869,14 @@ struct DiskView: View {
             .padding(.bottom, DS.lg)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         }
-        .onAppear { model.autoStartIfNeeded() }
-        // 离开分区（含关窗）：作废在途扫描并释放下钻缓存，不留常驻内存。
+        .onAppear {
+            model.autoStartIfNeeded()
+            // 截图/验收钩子：直接进入「重复大文件」模式（OTTER_DEDUP_MODE=1）。
+            if ProcessInfo.processInfo.environment["OTTER_DEDUP_MODE"] == "1" {
+                model.viewMode = .duplicates
+            }
+        }
+        // 离开分区（含关窗）：作废在途扫描并释放下钻缓存与去重结果，不留常驻内存。
         .onDisappear { model.leaveSection() }
     }
 
@@ -954,6 +970,29 @@ struct DiskView: View {
         }
     }
 
+    /// 视图模式切换：项目 / 大文件 / 重复大文件。重复模式是纯按需入口，
+    /// 不切换就不会枚举或读取任何文件内容。
+    private var viewModeBar: some View {
+        HStack(spacing: DS.md) {
+            Picker("", selection: $model.viewMode) {
+                ForEach(DiskViewModel.ViewMode.allCases) { mode in
+                    Text(mode.title).tag(mode)
+                }
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .frame(width: 300)
+            Spacer(minLength: DS.sm)
+            if model.viewMode == .duplicates {
+                Text(L("按需读取；离开磁盘分区即释放扫描状态",
+                       "Read on demand; scan state is released when you leave this section"))
+                    .font(.caption2)
+                    .foregroundStyle(.tertiary)
+                    .lineLimit(1)
+            }
+        }
+    }
+
     private func displayName(_ path: String) -> String {
         if path == NSHomeDirectory() { return "~" }
         if path.hasPrefix(NSHomeDirectory() + "/") {
@@ -1023,14 +1062,6 @@ struct DiskView: View {
                             "Served from the drill-down cache without rescanning. Press Scan to rescan this folder."))
             }
             Spacer()
-            Picker("", selection: $model.viewMode) {
-                ForEach(DiskViewModel.ViewMode.allCases) { mode in
-                    Text(mode.title).tag(mode)
-                }
-            }
-            .pickerStyle(.segmented)
-            .frame(width: 160)
-            .labelsHidden()
         }
         .padding(.top, DS.xs)
     }
@@ -1039,7 +1070,11 @@ struct DiskView: View {
 
     @ViewBuilder
     private var listArea: some View {
-        if model.stopped && !model.isScanning && model.entries.isEmpty {
+        if model.viewMode == .duplicates {
+            // 重复大文件：独立三态（空闲/扫描/结果），与磁盘统计扫描互不干扰。
+            DedupPane(model: model.dedup, root: model.scannedPath)
+                .frame(maxHeight: .infinity)
+        } else if model.stopped && !model.isScanning && model.entries.isEmpty {
             EmptyStateView(icon: "stop.circle",
                            title: L("扫描已停止", "Scan Stopped"),
                            message: L("扫描在完成前被停止，未保留部分结果。可重新扫描当前目录。",
@@ -1050,8 +1085,8 @@ struct DiskView: View {
             // 首屏：还没扫描过 —— 明确引导，不能误导成「空目录」。
             EmptyStateView(icon: "internaldrive",
                            title: L("选择目录开始分析", "Choose a folder to begin"),
-                           message: L("选择目录或点击右上角「扫描」，按大小查看大文件与大目录。只读扫描，不会删除或移动任何文件。",
-                                      "Choose a folder or press Scan to list large files and folders by size. Read-only; nothing is deleted or moved."),
+                           message: L("选择目录或点击右上角「扫描」，按大小查看大文件与大目录。占用分析是只读的；重复大文件处置也只在二次确认后移入系统废纸篓。",
+                                      "Choose a folder or press Scan to list large files and folders by size. Usage analysis is read-only; duplicates are only moved to Trash after confirmation."),
                            actionTitle: L("扫描当前目录", "Scan This Folder")) { model.rescan() }
                 .frame(maxHeight: .infinity)
         } else if !model.isScanning && model.entries.isEmpty && model.errorText == nil {
