@@ -46,6 +46,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         state.sampler = RealMetricsSampler()
         state.start()
 
+        // 截图/验收钩子：启动后直接进入「暂停采集」态，便于抓菜单栏睡觉表情。
+        if ProcessInfo.processInfo.environment["OTTER_START_PAUSED"] == "1" {
+            state.setPaused(true)
+        }
+
         hud = HUDWindowController(state: state)
         statusBar = StatusBarController(state: state, hud: hud)
         statusBar.install()

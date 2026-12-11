@@ -83,6 +83,7 @@ main-disk.png、main-settings.png、menu-bar.png（顶部 80px 全宽裁剪）�
 | test_selftest_sampling.sh | 自适应节拍 1–30s、分层采样、进程名缓存、TOP3 抗抖 | 只读 |
 | test_selftest_evidence.sh | C · 证据链：孤儿/在装缓存/活跃 DerivedData/陈旧日志的置信档、证据串、安全度排序、默认勾选、扫描耗时增幅 | 只读，fixture 只写 `/tmp` |
 | test_selftest_action.sh | D · 告警即处置：磁盘 days-left+TOP3、CPU p95/pid/持续时长、带参深链、冷启动守卫、动作只导航 | 纯逻辑，不真发通知、不执行处置 |
+| test_selftest_daily.sh | F · 海獭日报：双语三行槽位、缺素材降级、20h 节流、200 条哨兵日志、表情态切换与离屏渲染 | 纯逻辑 + /tmp fixture，不读用户偏好、不发通知 |
 
 单独运行：`./tests/test_selftest_metrics.sh`；全部：`./tests/run_all.sh`。
 
@@ -100,6 +101,8 @@ main-disk.png、main-settings.png、menu-bar.png（顶部 80px 全宽裁剪）�
 | evidence | `{"mode":"evidence","ok":true,"items":[...],"safetyOrder":[...],"sizeOrder":[...],"summary":{...},"scan_ms":N,"baseline_ms":N,"overhead_pct":N,...}` |
 | action | `{"mode":"action","ok":true,"diskContext":true,"diskDaysLeft":N,"diskTopGrowth":[...],"cpuContext":true,"cpuPid":N,"cpuUsualP95":N,"routes":true,"coldStartGuard":true,"actions":true,"noDestructiveAction":true,...}` |
 | evidence-demo | `{"mode":"evidence-demo","ok":true,"home":"/tmp/otter-evidence-demo/home","apps":"...","trend":"..."}`（截图用，保留 fixture） |
+| daily | `{"mode":"daily","ok":true,"checks":{...},"zh":"三行","en":"three lines","ringCount":200,"moods":["calm","alert","sleep",...],"renderFiles":[...]}` |
+| daily-notify | 截图用：按生产模板发一条示例日报通知后退出（不写偏好） |
 
 已删除模式（随子系统删除）：`parse`、`trash-empty`、`plugins`、`clean-native-fixture`、`priv-guard`。
 

@@ -69,6 +69,10 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
 
         win.contentView = container
         win.setFrameAutosaveName("OtterMainWindow")
+        // 截图/验收钩子：忽略上次保存的窗口位置，回到当前屏幕中央。
+        if ProcessInfo.processInfo.environment["OTTER_WINDOW_CENTER"] == "1" {
+            win.center()
+        }
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }

@@ -147,6 +147,10 @@ mapping = {
     "dedupMode": "OTTER_DEDUP_MODE",
     "dedupAuto": "OTTER_DEDUP_AUTO",
     "dedupShowConfirm": "OTTER_DEDUP_SHOW_CONFIRM",
+    "dailyHistory": "OTTER_DAILY_HISTORY",
+    "menuBarIcon": "OTTER_MENUBAR_ICON",
+    "startPaused": "OTTER_START_PAUSED",
+    "windowCenter": "OTTER_WINDOW_CENTER",
 }
 text = {
     "mainSection": "OTTER_MAIN_SECTION",
@@ -163,6 +167,9 @@ text = {
     "dedupHoldStage": "OTTER_DEDUP_HOLD_STAGE",
     "dedupMaxSeconds": "OTTER_DEDUP_MAX_SECONDS",
     "dedupPath": "OTTER_DEDUP_PATH",
+    "dailyReportPath": "OTTER_DAILY_REPORT_PATH",
+    "sentinelLogPath": "OTTER_SENTINEL_LOG_PATH",
+    "menuBarPreset": "OTTER_MENUBAR_PRESET",
 }
 try:
     obj = json.loads(sys.argv[1])

@@ -56,7 +56,9 @@ private func importLaunchEnvironmentArguments() {
 // - evidence：/tmp fixture 验证证据链（置信档 / 孤儿 / 证据串 / 排序 / 耗时增幅）；
 // - action：合成告警验证上下文字段、通知动作与带参深链（不真发通知、不执行处置）；
 // - dedup：/tmp fixture 验证重复大文件三级漏斗（S1 大小 / S2 首尾指纹 / S3 全量）；
-// - dedup-scan：对 OTTER_DEDUP_PATH（默认 home）做一次真实按需扫描，输出实测数字（只读）。
+// - dedup-scan：对 OTTER_DEDUP_PATH（默认 home）做一次真实按需扫描，输出实测数字（只读）；
+// - daily：合成日报素材 + 哨兵日志 + 表情态离屏渲染（fixture 只写 /tmp）；
+// - daily-notify：只发一条示例日报通知给截图用，不写偏好。
 
 func runSelfTest(mode: String) {
     switch mode {
@@ -116,6 +118,10 @@ func runSelfTest(mode: String) {
         let path = env["OTTER_DEDUP_PATH"] ?? NSHomeDirectory()
         let maxSeconds = Double(env["OTTER_DEDUP_MAX_SECONDS"] ?? "") ?? 300
         emitSelfTestRawJSON(DedupScanner.measureJSON(path: path, maxSeconds: maxSeconds))
+    case "daily":
+        runSelfTestDaily()
+    case "daily-notify":
+        runSelfTestDailyNotifyDemo()
     default:
         emitSelfTestJSON(["mode": mode, "ok": false, "error": "未知自测模式"])
     }
@@ -1051,6 +1057,41 @@ private func runSelfTestSentinelDemo() {
                                                  step: true,
                                                  sustained: 34)
     Notifications.shared.post(title: alert.title, body: alert.body)
+    DispatchQueue.main.asyncAfter(deadline: .now() + 8) { exit(0) }
+    RunLoop.main.run(until: Date().addingTimeInterval(10))
+    exit(0)
+}
+
+// MARK: - daily-notify（日报通知样式截图用）
+
+/// 用生产模板生成一条双语日报，按当前语言发一条系统通知，停留供截图。
+/// 仅 OTTER_SELFTEST=daily-notify 使用；素材为合成值，不读用户趋势/日志、不写偏好。
+private func runSelfTestDailyNotifyDemo() {
+    let gb: Int64 = 1024 * 1024 * 1024
+    let now = Date()
+    let snapshots = [
+        DiskTrendSnapshot(date: now.addingTimeInterval(-86_400),
+                          freeBytes: 100 * gb, purgeableBytes: 0, totalBytes: 500 * gb,
+                          dirs: [("~/Library/Developer/Xcode", 10 * gb)]),
+        DiskTrendSnapshot(date: now, freeBytes: 100 * gb - Int64(1.2 * Double(gb)),
+                          purgeableBytes: 0, totalBytes: 500 * gb,
+                          dirs: [("~/Library/Developer/Xcode", 10 * gb + Int64(1.2 * Double(gb)))]),
+    ]
+    let entries = [
+        SentinelLogEntry(at: now.addingTimeInterval(-3600), kind: "proc_baseline",
+                         subject: "Google Chrome", usual: 2.1, current: 18.4),
+        SentinelLogEntry(at: now.addingTimeInterval(-7200), kind: "proc_baseline",
+                         subject: "Google Chrome", usual: 2.0, current: 17.9),
+        SentinelLogEntry(at: now.addingTimeInterval(-10800), kind: "proc_baseline",
+                         subject: "Google Chrome", usual: 2.0, current: 22.1),
+    ]
+    let context = DailyReportContext.make(snapshots: snapshots, entries: entries,
+                                          analysis: nil, now: now)
+    let drafts = DailyReportEngine.renderBilingual(context, seed: 20_261_211)
+    let record = DailyReportRecord(createdAt: now, linesZh: drafts.zh.lines, linesEn: drafts.en.lines)
+    let english = L10n.isEnglish
+    Notifications.shared.post(title: record.title(for: english),
+                              body: record.body(for: english), section: "disk")
     DispatchQueue.main.asyncAfter(deadline: .now() + 8) { exit(0) }
     RunLoop.main.run(until: Date().addingTimeInterval(10))
     exit(0)
