@@ -11,11 +11,27 @@ enum FileTrash {
         var errors: [String] = []
     }
 
+    /// 逐项明细：成功路径（UI 据此把已删除的行摘掉）与逐项失败原因。
+    /// 与 UninstallService.trashDetailed 同口径：部分失败不算整体失败。
+    struct DetailedOutcome {
+        var movedPaths: [String] = []
+        var bytes: Int64 = 0
+        var failures: [(path: String, reason: String)] = []
+    }
+
     /// 把路径逐个移入系统废纸篓；已不存在的路径直接跳过（不计失败）。
     /// 调用方负责白名单与安全前缀校验。
     static func moveToTrash(_ paths: [String]) -> Outcome {
+        let detailed = moveToTrashDetailed(paths)
+        return Outcome(moved: detailed.movedPaths.count,
+                       bytes: detailed.bytes,
+                       errors: detailed.failures.map { "\($0.path)：\($0.reason)" })
+    }
+
+    /// 带逐项成败的移入废纸篓（重复大文件结果页用：删掉成功的行，失败原因可见）。
+    static func moveToTrashDetailed(_ paths: [String]) -> DetailedOutcome {
         let fm = FileManager.default
-        var result = Outcome()
+        var result = DetailedOutcome()
         for path in paths {
             let url = URL(fileURLWithPath: path)
             guard fm.fileExists(atPath: path) else { continue }
@@ -23,10 +39,10 @@ enum FileTrash {
             do {
                 var resultingURL: NSURL?
                 try fm.trashItem(at: url, resultingItemURL: &resultingURL)
-                result.moved += 1
+                result.movedPaths.append(path)
                 result.bytes += bytes
             } catch {
-                result.errors.append("\(url.lastPathComponent)：\(error.localizedDescription)")
+                result.failures.append((path: path, reason: error.localizedDescription))
             }
         }
         return result
