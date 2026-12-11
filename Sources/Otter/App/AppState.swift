@@ -211,7 +211,7 @@ final class AppState: ObservableObject {
         guard let path = env["OTTER_SAMPLING_STATS"], !path.isEmpty else { return }
         let limit = Double(env["OTTER_SAMPLING_STATS_AFTER"] ?? "") ?? 180
         let t = Timer(timeInterval: max(5, limit), repeats: false) { _ in
-            SamplingCounters.shared.writeJSON(to: path)
+            SamplingCounters.shared.writeJSON(to: path, extra: AppState.sentinelStats())
             exit(0)
         }
         RunLoop.main.add(t, forMode: .common)
@@ -224,7 +224,27 @@ final class AppState: ObservableObject {
         guard let path = env["OTTER_SAMPLING_STATS"], !path.isEmpty else { return }
         let limit = Double(env["OTTER_SAMPLING_STATS_AFTER"] ?? "") ?? 180
         guard ProcessInfo.processInfo.systemUptime - statsProbeStarted >= limit else { return }
-        SamplingCounters.shared.writeJSON(to: path)
+        SamplingCounters.shared.writeJSON(to: path, extra: AppState.sentinelStats())
         exit(0)
+    }
+
+    /// 把哨兵的跟踪/轮转状态带进计数器 JSON（仅 `OTTER_SAMPLING_STATS` 钩子使用）。
+    private static func sentinelStats() -> [String: Any] {
+        let digest = ProcessSentinel.shared.digest()
+        return ["sentinel": [
+            "tracked": digest.tracked,
+            "learningReady": digest.learningReady,
+            "sweptSamples": digest.sweptSamples,
+            "sweepVisited": digest.sweepVisited,
+            "livePids": digest.livePids,
+            "discoveryCycleTicks": digest.discoveryCycleTicks,
+            "pollCount": digest.pollCount,
+            "totalPollMs": (digest.totalPollMs * 100).rounded() / 100,
+            "totalProbeMs": (digest.totalProbeMs * 100).rounded() / 100,
+            "maxPollMs": (digest.maxPollMs * 100).rounded() / 100,
+            "baselineBytes": digest.baselineBytes,
+            "deltaRows": digest.deltaRows,
+            "deltaBytes": digest.deltaBytes,
+        ]]
     }
 }

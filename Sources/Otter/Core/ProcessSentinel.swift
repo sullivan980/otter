@@ -114,6 +114,8 @@ struct SentinelConfig {
     var maxSampleGap: Double = 90
     /// 跟踪集合硬上限（top-K + 10 分钟保留，防止极端 churn 撑爆内存）。
     var maxTracked: Int = 48
+    /// 方案A：每拍轮转发现的非跟踪进程数（主人拍板 40；越大发现越快、syscall 越多）。
+    var discoveryBatch: Int = 40
     /// 整机基线的最小绝对 CPU% 地板。
     var systemMinAbsCPU: Float = 25.0
     /// 整机基线的学习样本数（30s 拍 ≈ 1 小时）。
@@ -144,6 +146,8 @@ struct ProcPercentSample {
     var pid: Int32
     var startSec: UInt32
     var cpuPercent: Double
+    /// 轮转发现的「第一次见面」样本：只有一生平均，只用于排名入列，不进基线统计。
+    var approximate: Bool = false
 }
 
 /// 整机指标的基线（只有 CPU 一条，复用同一套统计件）。
@@ -217,9 +221,22 @@ final class ProcessSentinel {
     private var lastIngestAt: Double = 0
     private var lastSystemAt: Double = 0
     private var lastStatusPublish: Double = 0
+    /// 方案A 的轮转游标（跨拍保留）与最近一轮的覆盖信息。
+    private var sweepCursor: Int = 0
+    private(set) var lastSweptSamples: Int = 0
+    private(set) var lastSweepVisited: Int = 0
+    private(set) var lastTrackedLive: Int = 0
+    private(set) var discoveryCycleTicks: Int = 0
+    private(set) var lastLivePidCount: Int = 0
 
     /// 代码内计数器（自测/报告口径）：实际做过快照的次数、见过的最大 pid 数等。
     private(set) var snapshotCount = 0
+    /// 每拍全流程耗时累计（扫描 + 统计 + 告警判定），用于「哨兵实际占用多少 CPU」的证据口径。
+    private(set) var totalPollMs: Double = 0
+    /// 其中花在 libproc（probe/sweep）上的部分；差值就是统计/记账/告警判定。
+    private(set) var totalProbeMs: Double = 0
+    private(set) var maxPollMs: Double = 0
+    private(set) var pollCount = 0
     private(set) var ingestCount = 0
     private(set) var alertCount = 0
     private(set) var lastSnapshotPidCount = 0
@@ -289,6 +306,14 @@ final class ProcessSentinel {
         var deltaBytes: Int
         var stride: Int
         var systemSamples: UInt32
+        var sweptSamples: Int
+        var sweepVisited: Int
+        var livePids: Int
+        var discoveryCycleTicks: Int
+        var pollCount: Int
+        var totalPollMs: Double
+        var totalProbeMs: Double
+        var maxPollMs: Double
     }
 
     func digest() -> StateDigest {
@@ -307,28 +332,101 @@ final class ProcessSentinel {
                            deltaRows: deltas.rowCount,
                            deltaBytes: deltas.bytes,
                            stride: MemoryLayout<ProcessBaseline>.stride,
-                           systemSamples: system.sampleCount)
+                           systemSamples: system.sampleCount,
+                           sweptSamples: lastSweptSamples,
+                           sweepVisited: lastSweepVisited,
+                           livePids: lastLivePidCount,
+                           discoveryCycleTicks: discoveryCycleTicks,
+                           pollCount: pollCount,
+                           totalPollMs: totalPollMs,
+                           totalProbeMs: totalProbeMs,
+                           maxPollMs: maxPollMs)
     }
 
     // MARK: - 采样入口
 
-    /// 生产入口：做一次 libproc 快照并更新基线。
+    /// 生产入口：做一轮「跟踪全采 + 轮转发现」快照并更新基线（方案A）。
     ///
-    /// 只在 HUD 隐藏态由哨兵定时器调用；HUD 可见态走 `ingest(_:now:)`（采样器顺手喂，零额外 syscall）。
+    /// 只在 HUD 隐藏态由哨兵定时器调用；HUD 可见态走 `ingest(_:now:)`（采样器顺手喂全量，零额外 syscall）。
+    /// 轮转游标跨拍保留，`discoveryCycleTicks` 就是「走完一圈要几拍」——
+    /// 即**新进程最迟被扫到的拍数**（不知道它是不是怪兽之前，只能等轮到它）。
     @discardableResult
     func poll(now: Date = Date()) -> [SentinelAlert] {
         guard isActive else { return [] }
-        let samples = ProcessProbe.snapshot()
+        let begin = DispatchTime.now().uptimeNanoseconds
+        defer {
+            let ms = Double(DispatchTime.now().uptimeNanoseconds - begin) / 1_000_000.0
+            lock.lock()
+            pollCount += 1
+            totalPollMs += ms
+            if ms > maxPollMs { maxPollMs = ms }
+            lock.unlock()
+        }
         lock.lock()
-        snapshotCount += 1
-        lastSnapshotPidCount = samples.count
+        let tracked = Set(baselines.keys)
+        let cursor = sweepCursor
+        let batch = config.discoveryBatch
+        let coldStart = baselines.isEmpty
         lock.unlock()
-        return ingest(samples, now: now)
+
+        // 冷启动首拍全量：把全表的差分行一次种下，之后轮转切片才有「上一圈」可比。
+        // 不然每拍扫到的都是没基线的新 pid，要等一整圈才有人被算出来。
+        if coldStart {
+            let probeBegin = DispatchTime.now().uptimeNanoseconds
+            let samples = ProcessProbe.snapshot()
+            let probeMs = Double(DispatchTime.now().uptimeNanoseconds - probeBegin) / 1_000_000.0
+            lock.lock()
+            totalProbeMs += probeMs
+            snapshotCount += 1
+            lastSnapshotPidCount = samples.count
+            lastLivePidCount = samples.count
+            lastSweptSamples = samples.count
+            lastSweepVisited = samples.count
+            lastTrackedLive = 0
+            lock.unlock()
+            return ingest(samples, now: now, retainingDeltas: true, livePids: samples.map(\.pid))
+        }
+
+        let probeBegin = DispatchTime.now().uptimeNanoseconds
+        let sweep = ProcessProbe.sweep(tracked: tracked, rotationLimit: batch, cursor: cursor)
+        let probeMs = Double(DispatchTime.now().uptimeNanoseconds - probeBegin) / 1_000_000.0
+
+        lock.lock()
+        totalProbeMs += probeMs
+        snapshotCount += 1
+        lastSnapshotPidCount = sweep.allPids.count
+        lastLivePidCount = sweep.allPids.count
+        lastSweptSamples = sweep.samples.count
+        lastSweepVisited = sweep.visited
+        lastTrackedLive = sweep.trackedLive
+        sweepCursor = sweep.nextCursor
+        let untracked = max(0, sweep.allPids.count - sweep.trackedLive)
+        discoveryCycleTicks = batch > 0 ? (untracked + batch - 1) / batch : 0
+        lock.unlock()
+
+        return ingest(sweep.samples, now: now, retainingDeltas: true, livePids: sweep.allPids)
+    }
+
+    /// 发现延迟上限（拍）：`ceil(非跟踪 pid 数 / 每拍轮转名额)`。
+    /// 冷启动（进程第一次被扫到、还没有差分基线）要再等一圈才能算出窗口平均，所以是 2 个周期。
+    static func discoveryBoundTicks(totalPids: Int, trackedPids: Int, batch: Int, coldStart: Bool) -> Int {
+        guard batch > 0 else { return 0 }
+        let untracked = max(0, totalPids - trackedPids)
+        let cycle = (untracked + batch - 1) / batch
+        return coldStart ? cycle * 2 : cycle
     }
 
     /// 采样器（HUD 可见态）顺手喂数据的入口：不再额外调用任何 syscall。
     @discardableResult
     func ingest(_ samples: [ProcSample], now: Date) -> [SentinelAlert] {
+        ingest(samples, now: now, retainingDeltas: false, livePids: nil)
+    }
+
+    /// `retainingDeltas=true` 时只刷新本拍扫到的进程，其余差分行保留（方案A 轮转发现必需），
+    /// 并按当前存活 pid 释放已退出进程的行。
+    @discardableResult
+    private func ingest(_ samples: [ProcSample], now: Date,
+                        retainingDeltas: Bool, livePids: [Int32]?) -> [SentinelAlert] {
         guard isActive, !samples.isEmpty else { return [] }
         let wall = now.timeIntervalSince1970
         lock.lock()
@@ -339,17 +437,29 @@ final class ProcessSentinel {
             lock.unlock()
             return []
         }
-        let instant = deltas.update(samples, wall: wall)
+        var approximated: [Int32: Double] = [:]
+        let instant: [Int32: Double]
+        if retainingDeltas {
+            let delta = deltas.updateRetaining(samples, wall: wall, livePids: Set(livePids ?? []))
+            instant = delta.instant
+            approximated = delta.approximated
+        } else {
+            instant = deltas.update(samples, wall: wall)
+        }
         lastIngestAt = wall
         let hasBaseline = deltas.hasBaseline
         lock.unlock()
         guard hasBaseline, !instant.isEmpty else { return [] }
 
         var rows: [ProcPercentSample] = []
-        rows.reserveCapacity(instant.count)
+        rows.reserveCapacity(instant.count + approximated.count)
         for sample in samples {
-            guard let cpu = instant[sample.pid] else { continue }
-            rows.append(ProcPercentSample(pid: sample.pid, startSec: sample.startSec, cpuPercent: cpu))
+            if let cpu = instant[sample.pid] {
+                rows.append(ProcPercentSample(pid: sample.pid, startSec: sample.startSec, cpuPercent: cpu))
+            } else if let rough = approximated[sample.pid] {
+                rows.append(ProcPercentSample(pid: sample.pid, startSec: sample.startSec,
+                                              cpuPercent: rough, approximate: true))
+            }
         }
         return ingestPercents(rows, now: now)
     }
@@ -395,6 +505,12 @@ final class ProcessSentinel {
             if baseline.startSec != row.startSec {
                 // pid 复用：当作新进程重学，绝不把旧进程的基线套上去。
                 baseline.resetStats(startSec: row.startSec)
+            }
+            if row.approximate && baseline.sampleCount == 0 {
+                // 轮转「第一次见面」：只入列（下一拍有真实差分后再开始学），不进基线统计。
+                baseline.lastSeen = nowSec
+                baselines[pid] = baseline
+                continue
             }
             let outcome = Self.observe(&baseline, cpu: Float(row.cpuPercent), now: nowSec, config: cfg)
             // 滞回只对「本轮还在 top-K」的进程续期；掉榜后保留 10 分钟（lastSeen 停住）再退场。

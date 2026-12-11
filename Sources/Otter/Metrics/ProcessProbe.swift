@@ -34,42 +34,139 @@ enum MachTime {
     }
 }
 
-/// libproc 快照：`proc_listallpids` + 全量 `proc_pid_rusage(RUSAGE_INFO_V2)`。
+/// 一轮「跟踪 + 轮转发现」快照（方案A：24 个跟踪进程每拍全采 + 每拍 40 个轮转名额）。
 ///
-/// 为什么是全量而不是「只 rusage 跟踪的 24 个」：**否则新冒出来的怪兽进程永远发现不了**
-/// （你没法预先知道哪个 pid 吃 CPU）。空闲机 ~450 pid 的实测成本见
-/// `OTTER_SELFTEST=sentinel` 的 `snapshot_ms`（预算 1.5ms/次）。
+/// 为什么不全量扫：全量 400 pid 的 rusage 在负载机上要 ~10ms（空载 0.44ms），
+/// 4 拍/分钟 ≈ 0.065pp CPU——超了哨兵的 CPU 预算。方案A 把 syscall 压到 ~4–6×。
+/// 发现延迟上限由 `ProcessSentinel.discoveryBoundTicks` 给出并在自测里验证覆盖率。
+struct ProcessSweep {
+    /// 本拍真正 rusage 到的进程（跟踪集合 + 轮转切片）。
+    var samples: [ProcSample]
+    /// 当前全部存活 pid（升序），游标就是它的下标。
+    var allPids: [Int32]
+    /// 跟踪集合里还活着的进程数。
+    var trackedLive: Int
+    /// 本拍轮转扫到的非跟踪进程数。
+    var rotated: Int
+    /// 本拍尝试过 rusage 的 pid 数（含读不到权限的），即 syscall 成本口径。
+    var visited: Int
+    /// 下一拍的轮转起点。
+    var nextCursor: Int
+    /// 本拍轮转是否跨越了 pid 列表末尾。
+    var cursorWrapped: Bool
+}
+
+/// libproc 快照：`proc_listallpids` + `proc_pid_rusage(RUSAGE_INFO_V2)`。
+///
+/// 两种口径：
+/// - `snapshot()`：全量（HUD 可见态与自测基准用，进程数 ~400 时 ~0.44ms 空载 / ~10ms 负载）；
+/// - `sweep(tracked:rotationLimit:cursor:)`：方案A 的「跟踪全采 + 轮转发现」，哨兵隐藏态用它。
 enum ProcessProbe {
     /// 异常环境下的 pid 数上限保护。
     static let maxPIDCount = 8192
 
+    /// 全量快照（HUD 可见态与自测基准）。
     static func snapshot() -> [ProcSample] {
+        let pids = livePids()
+        guard !pids.isEmpty else { return [] }
+        var rows: [ProcSample] = []
+        rows.reserveCapacity(pids.count)
+        for pid in pids {
+            if let sample = rusageSample(pid) { rows.append(sample) }
+        }
+        return rows
+    }
+
+    /// 方案A：跟踪集合每拍全采 + 其余进程按 `rotationLimit` 轮转采样（游标跨拍保留）。
+    ///
+    /// 轮转策略：存活 pid 升序排好后，从上一拍的游标继续向后扫，跳过跟踪集合，
+    /// 取满 `rotationLimit` 个就停，游标停在「下一个未访问的 pid」。
+    /// 这样 `ceil(非跟踪 pid 数 / rotationLimit)` 拍就走完一整圈——这就是新进程的发现延迟上限。
+    static func sweep(tracked: Set<Int32>, rotationLimit: Int, cursor: Int) -> ProcessSweep {
+        let pids = livePids()
+        guard !pids.isEmpty else {
+            return ProcessSweep(samples: [], allPids: [], trackedLive: 0, rotated: 0,
+                                visited: 0, nextCursor: 0, cursorWrapped: false)
+        }
+        let limit = min(max(rotationLimit, 0), pids.count)
+        var samples: [ProcSample] = []
+        samples.reserveCapacity(min(pids.count, tracked.count + limit))
+        var visited = 0
+
+        // 1) 跟踪集合：每拍全采（只采还活着的；pid 复用由 startSec 在调用方识别）。
+        var trackedLive = 0
+        for pid in pids where tracked.contains(pid) {
+            trackedLive += 1
+            visited += 1
+            if let sample = rusageSample(pid) { samples.append(sample) }
+        }
+
+        // 2) 轮转发现：纯函数选出本拍切片（便于自测验证覆盖率），再逐个 rusage。
+        let slice = rotationSlice(pids: pids, tracked: tracked, limit: limit, cursor: cursor)
+        for pid in slice.pids {
+            visited += 1
+            if let sample = rusageSample(pid) { samples.append(sample) }
+        }
+
+        return ProcessSweep(samples: samples, allPids: pids, trackedLive: trackedLive,
+                            rotated: slice.pids.count, visited: visited, nextCursor: slice.next,
+                            cursorWrapped: slice.wrapped)
+    }
+
+    /// 轮转切片（纯函数）：从 `cursor` 往后扫，跳过跟踪集合，取满 `limit` 个非跟踪 pid。
+    ///
+    /// 返回的 `next` 就是下一拍的游标；`pids` 必须升序，游标才稳定。
+    /// 自测用它验证「每个非跟踪进程在一个周期内恰好被访问一次」。
+    static func rotationSlice(pids: [Int32], tracked: Set<Int32>, limit: Int,
+                              cursor: Int) -> (pids: [Int32], next: Int, wrapped: Bool) {
+        guard !pids.isEmpty, limit > 0 else { return ([], 0, false) }
+        var index = ((cursor % pids.count) + pids.count) % pids.count
+        var picked: [Int32] = []
+        picked.reserveCapacity(min(limit, pids.count))
+        var scanned = 0
+        var wrapped = false
+        while picked.count < limit && scanned < pids.count {
+            let pid = pids[index]
+            scanned += 1
+            index += 1
+            if index >= pids.count {
+                index = 0
+                wrapped = true
+            }
+            if tracked.contains(pid) { continue }
+            picked.append(pid)
+        }
+        return (picked, index, wrapped)
+    }
+
+    /// 存活 pid 列表（升序；游标稳定性依赖排序）。
+    static func livePids() -> [Int32] {
         let rawCount = proc_listallpids(nil, 0)
         guard rawCount > 0 else { return [] }
         let capacity = min(Int(rawCount) + 64, maxPIDCount)
         var pids = [pid_t](repeating: 0, count: capacity)
         let n = proc_listallpids(&pids, Int32(capacity * MemoryLayout<pid_t>.stride))
         guard n > 0 else { return [] }
+        var result: [Int32] = []
+        result.reserveCapacity(Int(n))
+        for i in 0..<Int(n) where pids[i] > 0 { result.append(pids[i]) }
+        result.sort()
+        return result
+    }
 
-        var rows: [ProcSample] = []
-        rows.reserveCapacity(Int(n))
-        for i in 0..<Int(n) {
-            let pid = pids[i]
-            guard pid > 0 else { continue }
-            var usage = rusage_info_v2()
-            let kr = withUnsafeMutablePointer(to: &usage) { ptr -> Int32 in
-                ptr.withMemoryRebound(to: rusage_info_t?.self, capacity: 1) { infoPtr in
-                    proc_pid_rusage(pid, RUSAGE_INFO_V2, infoPtr)
-                }
+    /// 单进程 rusage（读不到权限就返回 nil，调用方跳过，绝不伪造 0）。
+    static func rusageSample(_ pid: Int32) -> ProcSample? {
+        var usage = rusage_info_v2()
+        let kr = withUnsafeMutablePointer(to: &usage) { ptr -> Int32 in
+            ptr.withMemoryRebound(to: rusage_info_t?.self, capacity: 1) { infoPtr in
+                proc_pid_rusage(pid, RUSAGE_INFO_V2, infoPtr)
             }
-            // 其他用户/系统进程可能返回 EPERM：读不到就跳过，不伪造 0。
-            guard kr == 0 else { continue }
-            rows.append(ProcSample(pid: pid,
-                                   startSec: UInt32(truncatingIfNeeded: MachTime.nanos(usage.ri_proc_start_abstime) / 1_000_000_000),
-                                   cpuNs: MachTime.nanos(usage.ri_user_time + usage.ri_system_time),
-                                   memBytes: usage.ri_phys_footprint))
         }
-        return rows
+        guard kr == 0 else { return nil }
+        return ProcSample(pid: pid,
+                          startSec: UInt32(truncatingIfNeeded: MachTime.nanos(usage.ri_proc_start_abstime) / 1_000_000_000),
+                          cpuNs: MachTime.nanos(usage.ri_user_time + usage.ri_system_time),
+                          memBytes: usage.ri_phys_footprint)
     }
 }
 
@@ -134,6 +231,68 @@ final class ProcDeltaTable {
             if row.pid < pid { lo = mid + 1 } else { hi = mid - 1 }
         }
         return nil
+    }
+
+    /// 部分更新的结果。
+    struct RetainedDelta {
+        /// 有差分基线的瞬时 CPU%（真实窗口平均）。
+        var instant: [Int32: Double]
+        /// 第一次见面的 pid：只有「一生平均 CPU」这个粗略信号，**只用于发现排名**，
+        /// 绝不喂基线统计（真实窗口要等它下一圈回来）。
+        var approximated: [Int32: Double]
+    }
+
+    /// 部分更新（方案A 轮转发现用）：只刷新本次快照里的行，**其余行保留**。
+    ///
+    /// 轮转下同一 pid 隔几拍才回来一次，如果像全量那样整表替换，
+    /// 下一轮它就没有差分基线、永远不会被发现。
+    func updateRetaining(_ snapshot: [ProcSample], wall: Double, livePids: Set<Int32>) -> RetainedDelta {
+        let elapsed = lastWall > 0 && wall > lastWall ? wall - lastWall : 0
+        lastElapsed = elapsed
+        var result: [Int32: Double] = [:]
+        var approximated: [Int32: Double] = [:]
+        if elapsed > 0 {
+            result.reserveCapacity(snapshot.count)
+            for sample in snapshot {
+                guard let old = lookup(sample.pid, startSec: sample.startSec) else {
+                    // 第一次见面：用「一生平均」做发现信号（老进程≈0，刚起来的怪兽≈真实值）。
+                    // 注意 startSec 是「开机以来秒数」（mach_absolute），不是 epoch，
+                    // 所以这里必须用 systemUptime 相减（用墙钟会把 age 算成几十年）。
+                    let age = ProcessInfo.processInfo.systemUptime - Double(sample.startSec)
+                    if age > 1, sample.cpuNs > 0 {
+                        approximated[sample.pid] = min(100, Double(sample.cpuNs) / (age * 1_000_000_000.0) * 100)
+                    }
+                    continue
+                }
+                guard sample.cpuNs >= old else { continue }
+                result[sample.pid] = Double(sample.cpuNs - old) / (elapsed * 1_000_000_000.0) * 100
+            }
+            if !result.isEmpty { hasBaseline = true }
+        }
+
+        // 有序归并：旧行 ∪ 新行（同 pid 用新值；startSec 变化视为新进程，覆盖）。
+        var fresh = snapshot.map { Row(pid: $0.pid, startSec: $0.startSec, cpuNs: $0.cpuNs) }
+        fresh.sort { $0.pid < $1.pid }
+        var merged: [Row] = []
+        merged.reserveCapacity(rows.count + fresh.count)
+        var i = 0
+        var j = 0
+        while i < rows.count || j < fresh.count {
+            if j >= fresh.count { merged.append(rows[i]); i += 1; continue }
+            if i >= rows.count { merged.append(fresh[j]); j += 1; continue }
+            let old = rows[i]
+            let new = fresh[j]
+            if old.pid < new.pid { merged.append(old); i += 1 }
+            else if old.pid > new.pid { merged.append(new); j += 1 }
+            else { merged.append(new); i += 1; j += 1 }
+        }
+        // 已经退出的 pid 释放差分行，避免表随进程生灭无限增长。
+        if !livePids.isEmpty {
+            merged = merged.filter { livePids.contains($0.pid) }
+        }
+        rows = merged
+        lastWall = wall
+        return RetainedDelta(instant: result, approximated: approximated)
     }
 
     func reset() {

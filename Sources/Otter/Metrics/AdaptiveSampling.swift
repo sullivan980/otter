@@ -351,11 +351,14 @@ final class SamplingCounters {
     }
 
     /// 验收钩子：`OTTER_SAMPLING_STATS=/path.json` 时把计数器落盘供脚本断言。
+    /// `extra` 用来把哨兵的跟踪/轮转状态一起带上（方案A 活体验证用）。
     @discardableResult
-    func writeJSON(to path: String) -> Bool {
+    func writeJSON(to path: String, extra: [String: Any] = [:]) -> Bool {
         let encoder = JSONEncoder()
-        guard let data = try? encoder.encode(dump()) else { return false }
-        var payload = data
+        guard let data = try? encoder.encode(dump()),
+              var object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return false }
+        for (key, value) in extra { object[key] = value }
+        guard var payload = try? JSONSerialization.data(withJSONObject: object, options: [.sortedKeys]) else { return false }
         if !payload.isEmpty, payload[payload.count - 1] != 0x0A { payload.append(0x0A) }
         return (try? payload.write(to: URL(fileURLWithPath: path), options: .atomic)) != nil
     }

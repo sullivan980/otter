@@ -166,6 +166,55 @@ private func measurePerProcessBytes() -> (perProcess: Double, instances: Int, pr
     return (perProcess, instances, processes)
 }
 
+/// 方案A 覆盖率验证（纯逻辑，合成 pid 列表）：一个轮转周期内每个非跟踪 pid 恰好被访问一次，
+/// 并且任意 pid 两次被访问的最大间隔 ≤ 周期拍数。
+private func simulateRotation(totalPids: Int, trackedCount: Int, batch: Int) -> (cycle: Int, covered: Int,
+                                                                                maxGap: Int, untracked: Int) {
+    let pids = (0..<totalPids).map { Int32(1000 + $0) }
+    let tracked = Set(pids.prefix(trackedCount))
+    var cursor = 0
+    var lastSeen: [Int32: Int] = [:]
+    var visits: [Int32: Int] = [:]
+    var tick = 0
+    var maxGap = 0
+    while tick < totalPids * 2 + batch {
+        let slice = ProcessProbe.rotationSlice(pids: pids, tracked: tracked, limit: batch, cursor: cursor)
+        for pid in slice.pids {
+            if let previous = lastSeen[pid] { maxGap = max(maxGap, tick - previous) }
+            lastSeen[pid] = tick
+            visits[pid, default: 0] += 1
+        }
+        cursor = slice.next
+        tick += 1
+        let untracked = totalPids - trackedCount
+        if visits.count == untracked && tick >= (untracked + batch - 1) / batch { break }
+    }
+    let untracked = totalPids - trackedCount
+    let cycle = batch > 0 ? (untracked + batch - 1) / batch : 0
+    return (cycle, visits.count, maxGap, untracked)
+}
+
+/// 方案A 成本：24 跟踪 + 40 轮转 与 全量快照 的实测对比。
+private func measureSweepCost() -> (sweepMs: Double, fullMs: Double, visited: Int, samples: Int, pids: Int) {
+    let live = ProcessProbe.livePids()
+    guard !live.isEmpty else { return (0, 0, 0, 0, 0) }
+    let tracked = Set(live.prefix(24))
+    var sweepSamples: [Double] = []
+    var visited = 0
+    var sampleCount = 0
+    for i in 0..<20 {
+        let begin = DispatchTime.now().uptimeNanoseconds
+        let sweep = ProcessProbe.sweep(tracked: tracked, rotationLimit: 40, cursor: i * 40)
+        let end = DispatchTime.now().uptimeNanoseconds
+        sweepSamples.append(Double(end - begin) / 1_000_000.0)
+        visited = sweep.visited
+        sampleCount = sweep.samples.count
+    }
+    sweepSamples.sort()
+    let full = measureSnapshotCost()
+    return (sweepSamples[sweepSamples.count / 2], full.ms, visited, sampleCount, live.count)
+}
+
 private func measureSnapshotCost() -> (ms: Double, pids: Int) {
     var samples: [Double] = []
     var pidCount = 0
@@ -419,8 +468,19 @@ func runSelfTestSentinel() {
     let sentinelRate = Double(longSentinelFP) / Double(max(1, longTicksTotal))
     let staticRate = Double(matched.fp) / Double(max(1, longTicksTotal))
 
-    // 9) 快照成本 / 关闭开关零采样
+    // 9) 快照成本 / 方案A 覆盖率与成本 / 关闭开关零采样
     let cost = measureSnapshotCost()
+    let planA = measureSweepCost()
+    let rotation = simulateRotation(totalPids: 450, trackedCount: 24, batch: 40)
+    let boundSteady = ProcessSentinel.discoveryBoundTicks(totalPids: 450, trackedPids: 24,
+                                                          batch: 40, coldStart: false)
+    let boundCold = ProcessSentinel.discoveryBoundTicks(totalPids: 450, trackedPids: 24,
+                                                        batch: 40, coldStart: true)
+    let rotationOK = rotation.covered == rotation.untracked
+        && rotation.maxGap <= rotation.cycle
+        && rotation.cycle == boundSteady
+    let sweepCheaper = planA.visited > 0 && planA.visited <= 24 + 40 + 4
+        && planA.sweepMs <= max(planA.fullMs, 0.05)
     let off = ProcessSentinel()
     off.testOverrides = ProcessSentinel.TestOverrides(active: false, processAlerts: true,
                                                       systemAlerts: true, cadence: 15)
@@ -451,6 +511,9 @@ func runSelfTestSentinel() {
     expect(driftFP <= 1, "driftFP<=1")
     expect(fpRequirementMet, "fp<=static/5")
     expect(cost.ms <= 5.0, "snapshot<=5ms")
+    expect(rotationOK, "rotationCoversAll")
+    expect(sweepCheaper, "sweepCheaperThanFull")
+    expect(planA.visited <= 68, "sweepVisited<=68")
     expect(disabledNoWork, "disabledNoWork")
 
     let status = SentinelStatusModel.shared
@@ -506,6 +569,21 @@ func runSelfTestSentinel() {
         "staticSweep": staticSweep.map { ["k": $0.k, "recall": ($0.recall * 1000).rounded() / 1000, "fp": $0.fp] },
         "snapshotMs": (cost.ms * 1000).rounded() / 1000,
         "snapshotPids": cost.pids,
+        "planA": [
+            "sweepMs": (planA.sweepMs * 1000).rounded() / 1000,
+            "fullMs": (planA.fullMs * 1000).rounded() / 1000,
+            "visitedPerTick": planA.visited,
+            "samplesPerTick": planA.samples,
+            "livePids": planA.pids,
+            "ratio": planA.sweepMs > 0 ? ((planA.fullMs / planA.sweepMs) * 10).rounded() / 10 : 0,
+            "cycleTicks": rotation.cycle,
+            "covered": rotation.covered,
+            "untracked": rotation.untracked,
+            "maxGapTicks": rotation.maxGap,
+            "discoveryBoundSteadySeconds": Double(boundSteady) * 15.0,
+            "discoveryBoundColdSeconds": Double(boundCold) * 15.0,
+            "discoveryBatch": 40,
+        ],
         "disabledNoWork": disabledNoWork,
         "statusSummary": status.summary,
         "statusDetail": status.detail,
