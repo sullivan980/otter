@@ -130,8 +130,12 @@ private func physFootprintBytes() -> Int {
 
 /// 每进程状态实测：建 N 个哨兵、每个跟踪 24 个进程各 40 拍，用进程 footprint 差分
 /// 除以 (N×24) 得到「含字典桶/结构头开销」的每进程字节数。
+///
+/// footprint 的最小分配粒度是页（16KB）：逐轮无关分配会把 delta 整体抬高一页，
+/// 换算到每进程就是 +10B（256 → 266.7），足以顶穿 260B 的窄阈值。
+/// 用 128 个实例把固定噪声摊薄到 1% 量级（阈值 ≤260B 不变、结构体 stride 断言不变）。
 private func measurePerProcessBytes() -> (perProcess: Double, instances: Int, processes: Int) {
-    let instances = 64
+    let instances = 128
     let processes = 24
     let ticks = 40
     let base = Date(timeIntervalSince1970: 1_700_000_000)

@@ -11,8 +11,11 @@ Otter 注册了 `otter://` URL scheme：
 - otter://maintenance
 - otter://disk
 - otter://settings
+- otter://clean?preselect=high（清理分区，只预勾高置信项，停在预览态等人确认）
+- otter://hud?focus=<pid>（打开 HUD 并高亮指定进程）
 
-Shortcuts 里用「打开 URL」即可跳转分区；实测 `open otter://startup` 会打开主界面并选中启动项。
+Shortcuts 里用「打开 URL」即可跳转分区。带参路由只做导航与预勾选，
+永远不会自动执行清理或结束进程；破坏性动作必须回到应用内确认弹窗。
 
 ## 读取系统快照
 

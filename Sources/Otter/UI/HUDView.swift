@@ -274,6 +274,14 @@ struct HUDView: View {
                     Text(L("TOP 进程", "Top Processes"))
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(.secondary)
+                    if let focus = state.hudFocusPid {
+                        Text(L("聚焦 PID \(focus)", "Focus PID \(focus)"))
+                            .font(.system(size: 9, weight: .semibold))
+                            .foregroundStyle(Color.accentColor)
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 1)
+                            .background(Color.accentColor.opacity(0.14), in: Capsule())
+                    }
                     Spacer()
                     Text(L("右键可退出", "Right-click to quit"))
                         .font(.system(size: 9))
@@ -297,34 +305,69 @@ struct HUDView: View {
                         .frame(maxWidth: .infinity, minHeight: 48, alignment: .center)
                 } else {
                     ForEach(Array(m.topProcesses.prefix(3).enumerated()), id: \.element.id) { idx, p in
+                        processRow(index: idx + 1, p: p, focused: state.hudFocusPid == p.id)
+                    }
+                    // 聚焦进程不在 TOP 3 时补一行：深链 / 通知「定位进程」仍要看得见目标。
+                    if let focus = state.hudFocusPid,
+                       !m.topProcesses.prefix(3).contains(where: { $0.id == focus }) {
                         HStack(spacing: 6) {
-                            Text("\(idx + 1)")
-                                .font(.system(size: 9, weight: .medium, design: .monospaced))
-                                .foregroundStyle(.tertiary)
+                            Image(systemName: "target")
+                                .font(.system(size: 9, weight: .semibold))
+                                .foregroundStyle(Color.accentColor)
                                 .frame(width: 12, alignment: .leading)
-                            Text(p.name)
+                            Text(L("PID \(focus)", "PID \(focus)"))
                                 .font(.system(size: 11.5))
                                 .lineLimit(1)
-                                .truncationMode(.tail)
                             Spacer(minLength: 4)
-                            Text(Fmt.percent(p.cpuPercent))
-                                .font(.system(size: 10.5, design: .monospaced))
-                                .foregroundStyle(.secondary)
-                                .frame(width: 42, alignment: .trailing)
-                            Text(Fmt.bytes(Double(p.memBytes)))
-                                .font(.system(size: 9.5, design: .monospaced))
+                            Text(L("不在 TOP 3", "not in top 3"))
+                                .font(.system(size: 9))
                                 .foregroundStyle(.tertiary)
-                                .frame(width: 58, alignment: .trailing)
                         }
                         .frame(height: 18)
-                        .contentShape(Rectangle())
-                        .contextMenu {
-                            Button(L("退出「\(p.name)」", "Quit \(p.name)")) { confirmKill(p, force: false) }
-                            Button(L("强制退出「\(p.name)」", "Force Quit \(p.name)"), role: .destructive) { confirmKill(p, force: true) }
-                        }
+                        .padding(.horizontal, 4)
+                        .background(Color.accentColor.opacity(0.12),
+                                    in: DS.shape(DS.rowRadius))
                     }
                 }
             }
+        }
+    }
+
+    /// 单条进程行：聚焦态用强调色底 + 描边，其余保持原样式。
+    @ViewBuilder
+    private func processRow(index: Int, p: TopProcess, focused: Bool) -> some View {
+        HStack(spacing: 6) {
+            Text("\(index)")
+                .font(.system(size: 9, weight: .medium, design: .monospaced))
+                .foregroundStyle(.tertiary)
+                .frame(width: 12, alignment: .leading)
+            Text(p.name)
+                .font(.system(size: 11.5, weight: focused ? .semibold : .regular))
+                .lineLimit(1)
+                .truncationMode(.tail)
+            Spacer(minLength: 4)
+            Text(Fmt.percent(p.cpuPercent))
+                .font(.system(size: 10.5, design: .monospaced))
+                .foregroundStyle(.secondary)
+                .frame(width: 42, alignment: .trailing)
+            Text(Fmt.bytes(Double(p.memBytes)))
+                .font(.system(size: 9.5, design: .monospaced))
+                .foregroundStyle(.tertiary)
+                .frame(width: 58, alignment: .trailing)
+        }
+        .frame(height: 18)
+        .padding(.horizontal, focused ? 4 : 0)
+        .background(focused ? Color.accentColor.opacity(0.14) : Color.clear,
+                    in: DS.shape(DS.rowRadius))
+        .overlay {
+            if focused {
+                DS.shape(DS.rowRadius).strokeBorder(Color.accentColor.opacity(0.5), lineWidth: 1)
+            }
+        }
+        .contentShape(Rectangle())
+        .contextMenu {
+            Button(L("退出「\(p.name)」", "Quit \(p.name)")) { confirmKill(p, force: false) }
+            Button(L("强制退出「\(p.name)」", "Force Quit \(p.name)"), role: .destructive) { confirmKill(p, force: true) }
         }
     }
 

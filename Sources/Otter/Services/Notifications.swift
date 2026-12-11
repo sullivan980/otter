@@ -9,6 +9,9 @@ final class Notifications: NSObject, UNUserNotificationCenterDelegate {
 
     /// 点按通知后的跳转回调（StatusBarController 启动时注入）
     var onOpenSection: ((String?) -> Void)?
+    /// 点按「查看 / 安全清理… / 定位进程」动作后的路由回调。
+    /// 动作本身只做导航；删除 / 结束进程永远留在应用内二次确认弹窗。
+    var onOpenRoute: ((OtterRoute) -> Void)?
 
     private(set) var authorized = false
     private(set) var lastErrorMessage: String?
@@ -16,6 +19,32 @@ final class Notifications: NSObject, UNUserNotificationCenterDelegate {
     private override init() {
         super.init()
         UNUserNotificationCenter.current().delegate = self
+        registerCategories()
+    }
+
+    // MARK: - 动作类别
+
+    /// 注册告警动作按钮：磁盘类「查看 + 安全清理…」，CPU 类「查看 + 定位进程」。
+    /// 所有动作都是 `.foreground`（回到应用内），没有任何通知上直接删除/杀进程的入口。
+    func registerCategories() {
+        let view = UNNotificationAction(identifier: AlertActionKind.view.identifier,
+                                        title: AlertActionKind.view.title,
+                                        options: [.foreground])
+        let clean = UNNotificationAction(identifier: AlertActionKind.safeClean.identifier,
+                                         title: AlertActionKind.safeClean.title,
+                                         options: [.foreground])
+        let locate = UNNotificationAction(identifier: AlertActionKind.locate.identifier,
+                                          title: AlertActionKind.locate.title,
+                                          options: [.foreground])
+        let disk = UNNotificationCategory(identifier: AlertActionPlan.diskCategory,
+                                          actions: [view, clean],
+                                          intentIdentifiers: [],
+                                          options: [])
+        let cpu = UNNotificationCategory(identifier: AlertActionPlan.cpuCategory,
+                                         actions: [view, locate],
+                                         intentIdentifiers: [],
+                                         options: [])
+        UNUserNotificationCenter.current().setNotificationCategories([disk, cpu])
     }
 
     // MARK: - 权限
@@ -78,27 +107,49 @@ final class Notifications: NSObject, UNUserNotificationCenterDelegate {
         post(title: title, body: body, section: nil)
     }
 
+    /// 发送带上下文的告警通知（category 决定动作按钮，userInfo 带归因字段）。
+    func post(title: String, body: String, context: AlertContext?) {
+        guard let context = context else {
+            post(title: title, body: body, section: nil)
+            return
+        }
+        post(title: title, body: context.contextualBody(), section: context.section,
+             category: context.actionCategory, userInfo: context.userInfo())
+    }
+
     /// 发送通知。
     /// macOS 27 实测：ad-hoc 签名（无 Developer ID）的 App 无法获得 UNUserNotificationCenter 授权
     /// （requestAuthorization 直接返回 "Notifications are not allowed for this application"），
     /// 此时自动降级为 AppleScript 的 display notification（由系统自带 osascript 投递，仍会出现横幅）。
+    /// 降级通道没有动作按钮，但正文仍带归因；点按只打开应用，不会执行处置。
     func post(title: String, body: String, section: String?) {
+        post(title: title, body: body, section: section, category: nil, userInfo: nil)
+    }
+
+    private func post(title: String, body: String, section: String?,
+                      category: String?, userInfo: [String: Any]?) {
         UNUserNotificationCenter.current().getNotificationSettings { [weak self] settings in
             switch settings.authorizationStatus {
             case .authorized, .provisional, .ephemeral:
-                self?.postNative(title: title, body: body, section: section)
+                self?.postNative(title: title, body: body, section: section,
+                                 category: category, userInfo: userInfo)
             default:
                 self?.postViaAppleScript(title: title, body: body)
             }
         }
     }
 
-    private func postNative(title: String, body: String, section: String?) {
+    private func postNative(title: String, body: String, section: String?,
+                            category: String?, userInfo: [String: Any]?) {
         let content = UNMutableNotificationContent()
         content.title = title
         content.body = body
         content.sound = .default
-        if let section = section {
+        if let category = category { content.categoryIdentifier = category }
+        if var info = userInfo {
+            if let section = section { info["section"] = section }
+            content.userInfo = info
+        } else if let section = section {
             content.userInfo = ["section": section]
         }
         let req = UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil)
@@ -169,9 +220,18 @@ final class Notifications: NSObject, UNUserNotificationCenterDelegate {
     func userNotificationCenter(_ center: UNUserNotificationCenter,
                                 didReceive response: UNNotificationResponse,
                                 withCompletionHandler completionHandler: @escaping () -> Void) {
-        let section = response.notification.request.content.userInfo["section"] as? String
-        DispatchQueue.main.async { [weak self] in
-            self?.onOpenSection?(section)
+        let content = response.notification.request.content
+        let userInfo = content.userInfo
+        if response.actionIdentifier == UNNotificationDefaultActionIdentifier {
+            let section = userInfo["section"] as? String
+            DispatchQueue.main.async { [weak self] in
+                self?.onOpenSection?(section)
+            }
+        } else if let route = AlertActionPlan.route(actionIdentifier: response.actionIdentifier,
+                                                    userInfo: userInfo) {
+            DispatchQueue.main.async { [weak self] in
+                self?.onOpenRoute?(route)
+            }
         }
         completionHandler()
     }

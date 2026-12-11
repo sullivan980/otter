@@ -23,11 +23,18 @@ final class AppState: ObservableObject {
     }
     @Published var selectedSection: String = "clean"
     @Published var isPaused = false
+    /// C/D · 外部处置请求：通知动作或深链要求「预勾选高置信项」时自增，
+    /// MainRootView 转发给清理分区后停在预览态（绝不自动执行）。
+    @Published var cleanPreselectToken: Int = 0
+    /// D · HUD 聚焦进程（otter://hud?focus=<pid> / 通知「定位进程」）。
+    @Published var hudFocusPid: Int32?
 
     /// 由 AppDelegate 在启动后注入真实采样器。
     var sampler: MetricsSampling = StubSampler()
     var openMainWindow: (() -> Void)?
     var openMainSection: ((String) -> Void)?
+    /// D · 打开 HUD（可带聚焦 pid）；由 AppDelegate 装配。
+    var openHUD: ((Int32?) -> Void)?
 
     private var timer: Timer?
     private var sentinelTimer: Timer?
@@ -123,16 +130,36 @@ final class AppState: ObservableObject {
             if AlertMonitor.shared.hasState { AlertMonitor.shared.reset() }
             return
         }
+        // D · 上下文只采一次（磁盘趋势文件按需读、5 分钟缓存），随通知一起投递。
+        let analysis = AlertContextBuilder.currentTrendAnalysis()
         for event in AlertMonitor.shared.evaluate(m) {
-            Notifications.shared.post(title: event.title, body: event.body)
-            OtterLog.shared.add("告警：\(event.title) \(event.body)")
+            let context = AlertContextBuilder.context(for: event, metrics: m, analysis: analysis)
+            Notifications.shared.post(title: event.title, body: event.body, context: context)
+            OtterLog.shared.add("告警：\(event.title) \(event.body)｜\(context.jsonString())")
         }
     }
 
     private func postSentinelAlerts(_ alerts: [SentinelAlert]) {
         for alert in alerts {
-            Notifications.shared.post(title: alert.title, body: alert.body)
-            OtterLog.shared.add("哨兵：\(alert.title) \(alert.body)")
+            let context = AlertContextBuilder.context(for: alert)
+            Notifications.shared.post(title: alert.title, body: alert.body, context: context)
+            OtterLog.shared.add("哨兵：\(alert.title) \(alert.body)｜\(context.jsonString())")
+        }
+    }
+
+    // MARK: - 深链 / 通知动作
+
+    /// 统一路由入口（冷启动深链、运行期深链、通知动作都走这里）。
+    /// 破坏性动作只在应用内确认弹窗里发生：这里最多切分区 / 预勾选 / 聚焦进程。
+    func handleRoute(_ route: OtterRoute) {
+        switch route.target {
+        case .section(let section):
+            if route.preselect == "high" { cleanPreselectToken &+= 1 }
+            openMainSection?(section)
+            openMainWindow?()
+        case .hud:
+            hudFocusPid = route.focusPid
+            openHUD?(route.focusPid)
         }
     }
 

@@ -54,11 +54,20 @@ final class StatusBarController: NSObject {
         // 点按系统通知 → 打开主界面对应分区
         Notifications.shared.onOpenSection = { [weak self] section in
             guard let self = self else { return }
-            if let section = section {
+            if section == "hud" {
+                // CPU 类告警没有对应主分区：点按通知直接打开 HUD（与「查看」动作一致）。
+                self.state.handleRoute(OtterRoute(target: .hud))
+            } else if let section = section {
                 self.state.openMainSection?(section)
             } else {
                 self.state.openMainWindow?()
             }
+        }
+
+        // D · 通知动作按钮（查看 / 安全清理… / 定位进程）→ 应用内路由。
+        // 动作只做导航与预勾选，真正删除仍要用户在确认弹窗点「清理」。
+        Notifications.shared.onOpenRoute = { [weak self] route in
+            self?.state.handleRoute(route)
         }
 
         // 系统深浅色切换时刷新菜单栏颜色（取代 1s 轮询定时器）

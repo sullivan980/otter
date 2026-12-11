@@ -30,6 +30,14 @@ struct MainRootView: View {
             }
         }
         .animation(.easeOut(duration: 0.2), value: results.current?.id)
+        // C/D · 通知「安全清理…」/ otter://clean?preselect=high：切到清理分区并预勾选高置信项。
+        .onReceive(state.$cleanPreselectToken) { token in
+            guard token > 0 else { return }
+            state.selectedSection = "clean"
+            clean.applyExternalPreselect()
+            // 一次性消费：避免下次打开主窗口又触发一次预勾选扫描。
+            DispatchQueue.main.async { state.cleanPreselectToken = 0 }
+        }
         .ignoresSafeArea(.container, edges: .top)
         .frame(minWidth: 780, minHeight: 520)
     }

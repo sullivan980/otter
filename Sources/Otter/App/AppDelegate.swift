@@ -8,26 +8,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var mainWindow: MainWindowController?
 
     /// 冷启动深链：`application(_:open:)` 可能先于 `applicationDidFinishLaunching` 被调用，
-    /// 此时 state 尚未装配，先把分区暂存，等 didFinishLaunching 装配完成后消费。
-    private var pendingSection: String?
+    /// 此时 state 尚未装配，先把**一条**路由暂存，等装配完成后消费一次。
+    /// 守卫本身有自测断言（OtterPendingRoute），避免 reintroduce 冷启动崩溃。
+    private var pendingRoute = OtterPendingRoute()
 
     func application(_ application: NSApplication, open urls: [URL]) {
         for url in urls {
-            guard let section = OtterURLRouter.section(for: url) else { continue }
+            guard let route = OtterURLRouter.route(for: url) else { continue }
             guard let state = state else {
-                pendingSection = section
+                pendingRoute.store(route)
                 continue
             }
-            state.openMainSection?(section)
-            state.openMainWindow?()
+            state.handleRoute(route)
         }
     }
 
-    /// 消费冷启动期间暂存的深链分区（装配完成后调用）。
-    private func consumePendingSectionIfNeeded() {
-        guard let section = pendingSection else { return }
-        pendingSection = nil
-        showMain(section: section)
+    /// 消费冷启动期间暂存的深链（装配完成后调用；重复消费是 no-op）。
+    private func consumePendingRouteIfNeeded() {
+        guard let route = pendingRoute.take() else { return }
+        state?.handleRoute(route)
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -55,19 +54,35 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         state.openMainWindow = { [weak self] in self?.showMain(section: nil) }
         state.openMainSection = { [weak self] sec in self?.showMain(section: sec) }
+        state.openHUD = { [weak self] pid in
+            guard let self = self else { return }
+            self.state.hudFocusPid = pid
+            self.statusBar.showHUD()
+        }
 
-        // 冷启动深链：装配完成后补开主窗口。
-        consumePendingSectionIfNeeded()
+        // 冷启动深链：装配完成后补开主窗口 / HUD（带参也不会提前碰未装配的 state）。
+        consumePendingRouteIfNeeded()
 
         if Prefs.shared.launchAtLogin { LoginItem.setEnabled(true) }
         Notifications.shared.requestAuthorization()
 
         let env = ProcessInfo.processInfo.environment
         if env["OTTER_SHOW_HUD"] != nil {
+            // 截图/验收钩子：OTTER_HUD_FOCUS=<pid> 直接打开「聚焦进程」态。
+            if let raw = env["OTTER_HUD_FOCUS"], let pid = Int32(raw) {
+                state.hudFocusPid = pid
+            }
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
                 self?.statusBar.showHUD()
                 // 截图/验收钩子：把 HUD 提到最前，避免其它应用窗口盖住面板导致截图取不到内容。
                 if env["OTTER_HUD_SCREEN"] == "main" { NSApp.activate(ignoringOtherApps: true) }
+            }
+            // 截图钩子：等采样出 TOP 进程后聚焦第一名，抓「高亮进程行」。
+            if env["OTTER_HUD_FOCUS_TOP"] == "1" {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) { [weak self] in
+                    guard let self = self, let pid = self.state.metrics.topProcesses.first?.id else { return }
+                    self.state.hudFocusPid = pid
+                }
             }
         }
         if env["OTTER_SHOW_MAIN"] != nil {

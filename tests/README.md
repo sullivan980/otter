@@ -74,6 +74,15 @@ main-disk.png、main-settings.png、menu-bar.png（顶部 80px 全宽裁剪）�
 | test_menubar.sh | 菜单栏文本：不补零、0%/100% 边界、速率带单位、空态回退 Otter、顺序生效 | 只读纯函数 |
 | test_selftest_disk.sh | `disk-fixture`：稀疏文件按实际占用、硬链接去重、符号链接不跟随；`disk-scan`：/tmp 样本总量/top | 只写 `/tmp` |
 | test_error_paths.sh | 空应用目录、磁盘路径不存在、未知自测模式：返回明确 error 且不崩溃 | 只用 `/tmp` 临时路径 |
+| test_selftest_disk_index.sh | `disk-index-fixture`：索引构建/命中/重算/损坏重建；`disk-index-ui` 生产路径 | 只读，fixture 只写 `/tmp` |
+| test_selftest_trend.sh | `trend-fixture`：Theil-Sen 斜率 / MAD 噪声地板 / 尖峰稳健 / 90 天环形缓冲 | 只写 `/tmp` |
+| test_selftest_orphans.sh | `orphans-fixture`：可匹配 / 不可匹配 / 系统前缀三类孤儿分级 | 只读，fixture 只写 `/tmp` |
+| test_selftest_alerts.sh | 告警持续时长 / 冷却 / 回落重置 / 采样空档保护 | 纯逻辑，不发通知 |
+| test_selftest_battery.sh | IOKit 只读一次读电池健康 | 只读 |
+| test_selftest_sentinel.sh | 每进程 EWMA/P²/CUSUM 基线、学习期、阶跃召回、误报对比 | 纯逻辑回放 + 只读快照 |
+| test_selftest_sampling.sh | 自适应节拍 1–30s、分层采样、进程名缓存、TOP3 抗抖 | 只读 |
+| test_selftest_evidence.sh | C · 证据链：孤儿/在装缓存/活跃 DerivedData/陈旧日志的置信档、证据串、安全度排序、默认勾选、扫描耗时增幅 | 只读，fixture 只写 `/tmp` |
+| test_selftest_action.sh | D · 告警即处置：磁盘 days-left+TOP3、CPU p95/pid/持续时长、带参深链、冷启动守卫、动作只导航 | 纯逻辑，不真发通知、不执行处置 |
 
 单独运行：`./tests/test_selftest_metrics.sh`；全部：`./tests/run_all.sh`。
 
@@ -88,6 +97,9 @@ main-disk.png、main-settings.png、menu-bar.png（顶部 80px 全宽裁剪）�
 | menubar | `{"mode":"menubar","dual":"...","zero":"...","full":"...","net":"...","reordered":"...","empty":"..."}` |
 | disk-fixture | `{"mode":"disk-fixture","ok":true,"bytes":N,"files":2,"hardlinkCountedOnce":true,"sparseExcluded":true,"symlinkSkipped":true}` |
 | disk-scan | `{"mode":"disk-scan","ok":true,"path":"...","scannedPath":"...","bytes":N,"files":N,"top":[{"name":"...","bytes":N}],"error":""}`（读 `OTTER_DISK_PATH`） |
+| evidence | `{"mode":"evidence","ok":true,"items":[...],"safetyOrder":[...],"sizeOrder":[...],"summary":{...},"scan_ms":N,"baseline_ms":N,"overhead_pct":N,...}` |
+| action | `{"mode":"action","ok":true,"diskContext":true,"diskDaysLeft":N,"diskTopGrowth":[...],"cpuContext":true,"cpuPid":N,"cpuUsualP95":N,"routes":true,"coldStartGuard":true,"actions":true,"noDestructiveAction":true,...}` |
+| evidence-demo | `{"mode":"evidence-demo","ok":true,"home":"/tmp/otter-evidence-demo/home","apps":"...","trend":"..."}`（截图用，保留 fixture） |
 
 已删除模式（随子系统删除）：`parse`、`trash-empty`、`plugins`、`clean-native-fixture`、`priv-guard`。
 

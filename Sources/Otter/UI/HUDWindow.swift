@@ -113,6 +113,8 @@ final class HUDWindowController {
         // 收起即退订热压力通知，空闲期零常驻。
         ThermalMonitor.shared.stop()
         state.hudVisible = false
+        // 聚焦态只在本次面板会话有效，下次打开回到普通 TOP 列表。
+        state.hudFocusPid = nil
         guard let p = panel, p.isVisible else {
             panel?.contentView = nil
             return

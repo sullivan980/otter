@@ -53,7 +53,8 @@ private func importLaunchEnvironmentArguments() {
 // - uninstall：列出真实应用并扫描第一个应用的关联残留；
 // - uninstall-fixture：在 /tmp 自建假 app + 假 home 残留，验证「枚举 → 扫描 → 移入废纸篓」；
 // - orphans-fixture：在 /tmp 自建假 home 三类目录（可匹配 / 不可匹配 / 系统前缀），验证孤儿分级；
-// - evidence：/tmp fixture 验证证据链（置信档 / 孤儿 / 证据串 / 排序 / 耗时增幅）。
+// - evidence：/tmp fixture 验证证据链（置信档 / 孤儿 / 证据串 / 排序 / 耗时增幅）；
+// - action：合成告警验证上下文字段、通知动作与带参深链（不真发通知、不执行处置）。
 
 func runSelfTest(mode: String) {
     switch mode {
@@ -104,6 +105,8 @@ func runSelfTest(mode: String) {
         runSelfTestEvidence()
     case "evidence-demo":
         runSelfTestEvidenceDemo()
+    case "action":
+        runSelfTestAction()
     default:
         emitSelfTestJSON(["mode": mode, "ok": false, "error": "未知自测模式"])
     }
