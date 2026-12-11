@@ -27,6 +27,7 @@ struct SettingsView: View {
     @State private var sentinelCadence: Double = Prefs.shared.sentinelCadence
     @State private var adaptiveSampling: Bool = Prefs.shared.adaptiveSampling
 
+    @State private var dailyReportEnabled: Bool = Prefs.shared.dailyReportEnabled
     @State private var alertsEnabled: Bool = Prefs.shared.alertsEnabled
     @State private var alertCPU: Double = Prefs.shared.alertCPU
     @State private var alertMem: Double = Prefs.shared.alertMem
@@ -250,6 +251,19 @@ struct SettingsView: View {
                 Prefs.shared.alertsEnabled = v
                 // 关掉告警时清空「持续计时」，重新打开后不会补发历史告警。
                 if !v { AlertMonitor.shared.reset() }
+            }
+            rowSeparator
+            toggleRow(L("每日海獭日报（模板生成，不联网）", "Daily Otter Report (template, offline)"),
+                      $dailyReportEnabled) { v in
+                Prefs.shared.dailyReportEnabled = v
+            }
+            if dailyReportEnabled {
+                Text(L("每天第一次采样时生成一条三行日报；距上一条不足 20 小时就顺延。历史在磁盘分区「空间编年史」下方。",
+                       "One three-line report on the first sample each day, at least 20h after the last. History lives under Space Chronicle in Disk."))
+                    .font(.caption2)
+                    .foregroundStyle(.tertiary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.bottom, DS.xs)
             }
             if alertsEnabled {
                 rowSeparator

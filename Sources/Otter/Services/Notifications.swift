@@ -222,6 +222,10 @@ final class Notifications: NSObject, UNUserNotificationCenterDelegate {
                                 withCompletionHandler completionHandler: @escaping () -> Void) {
         let content = response.notification.request.content
         let userInfo = content.userInfo
+        // 用户点了告警通知（默认打开或动作按钮）→ 把对应哨兵日志标记为已处置。
+        if let logID = userInfo["log_entry_id"] as? String, !logID.isEmpty {
+            _ = SentinelLogStore.shared.markHandled(id: logID)
+        }
         if response.actionIdentifier == UNNotificationDefaultActionIdentifier {
             let section = userInfo["section"] as? String
             DispatchQueue.main.async { [weak self] in

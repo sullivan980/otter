@@ -61,6 +61,8 @@ struct AlertContext: Equatable {
     var disk: DiskInfo?
     var cpu: CPUInfo?
     var memory: MemoryInfo?
+    /// 对应哨兵日志记录 id：用户点开/操作通知后可回写 handled（默认 nil）。
+    var logEntryID: String? = nil
 
     /// 通知 category：磁盘类带「安全清理…」，CPU 类带「定位进程」。
     var actionCategory: String {
@@ -81,6 +83,7 @@ struct AlertContext: Equatable {
             "alert_context": jsonString(),
         ]
         if let pid = cpu?.pid, pid > 0 { info["focus_pid"] = Int(pid) }
+        if let logEntryID = logEntryID { info["log_entry_id"] = logEntryID }
         return info
     }
 
@@ -122,6 +125,7 @@ struct AlertContext: Equatable {
                 "topProcesses": memory.topProcesses,
             ]
         }
+        if let logEntryID = logEntryID { dict["logEntryID"] = logEntryID }
         return dict
     }
 

@@ -828,6 +828,8 @@ struct DiskView: View {
                 } else if model.trendLoaded {
                     ChronicleEmptyCard(snapshotCount: model.trendSnapshotCount)
                 }
+                // P7：海獭日报（今日三行 + 最近 7 条历史；只读本地文件）。
+                DailyReportCard()
                 // P1：首次后台建索引的进度（可取消；完成前下钻走常规扫描）。
                 if model.indexBuilding {
                     indexBuildBanner

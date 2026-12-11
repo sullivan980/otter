@@ -26,6 +26,7 @@ final class Prefs {
         case sentinelProcessEnabled // 每进程基线告警（默认开）
         case sentinelSystemEnabled  // 整机基线告警（默认开）
         case sentinelCadence    // 哨兵进程快照节拍（秒，默认 15s）
+        case dailyReportEnabled // 每日海獭日报（默认开；每天最多一次）
     }
 
     private func bool(_ k: Key, default def: Bool) -> Bool {
@@ -100,6 +101,9 @@ final class Prefs {
         }
         set { d.set(min(900.0, max(15.0, newValue)), forKey: Key.sentinelCadence.rawValue) }
     }
+
+    /// 每日海獭日报：纯模板生成，每天一条系统通知。默认开。
+    var dailyReportEnabled: Bool { get { bool(.dailyReportEnabled, default: true) } set { d.set(newValue, forKey: Key.dailyReportEnabled.rawValue) } }
 
     var updateFeedURL: String {
         get {

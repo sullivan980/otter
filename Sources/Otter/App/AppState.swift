@@ -65,6 +65,8 @@ final class AppState: ObservableObject {
         startStatsProbeTimer()
         AdaptiveSampling.shared.reset()
         cadenceInterval = AdaptiveSampling.shared.startInterval
+        // 菜单栏表情冷启动：日志里最近 6h 有告警就直接警觉，不必等下一次告警。
+        MenuBarMoodController.shared.restoreLastAlert(SentinelLogStore.shared.latestAlertDate())
         tick()
         isPaused = false
         rescheduleAll()
@@ -119,7 +121,10 @@ final class AppState: ObservableObject {
             sentinelTimer?.invalidate()
             sentinelTimer = nil
             isPaused = true
+            MenuBarMoodController.shared.setPaused(true)
         } else {
+            isPaused = false
+            MenuBarMoodController.shared.setPaused(false)
             start()
         }
     }
@@ -133,18 +138,69 @@ final class AppState: ObservableObject {
         // D · 上下文只采一次（磁盘趋势文件按需读、5 分钟缓存），随通知一起投递。
         let analysis = AlertContextBuilder.currentTrendAnalysis()
         for event in AlertMonitor.shared.evaluate(m) {
-            let context = AlertContextBuilder.context(for: event, metrics: m, analysis: analysis)
+            var context = AlertContextBuilder.context(for: event, metrics: m, analysis: analysis)
+            context.logEntryID = SentinelLogStore.shared.append(sentinelLogEntry(for: event))?.id
             Notifications.shared.post(title: event.title, body: event.body, context: context)
+            MenuBarMoodController.shared.noteAlert()
             OtterLog.shared.add("告警：\(event.title) \(event.body)｜\(context.jsonString())")
         }
     }
 
     private func postSentinelAlerts(_ alerts: [SentinelAlert]) {
         for alert in alerts {
-            let context = AlertContextBuilder.context(for: alert)
+            var context = AlertContextBuilder.context(for: alert)
+            context.logEntryID = SentinelLogStore.shared.append(sentinelLogEntry(for: alert, context: context))?.id
             Notifications.shared.post(title: alert.title, body: alert.body, context: context)
+            MenuBarMoodController.shared.noteAlert()
             OtterLog.shared.add("哨兵：\(alert.title) \(alert.body)｜\(context.jsonString())")
         }
+    }
+
+    /// 阈值告警的日志记录：平时值用「阈值」，当前值取本次采样。
+    private func sentinelLogEntry(for event: AlertEvent) -> SentinelLogEntry {
+        let usual: Double
+        let current: Double
+        let subject: String
+        switch event.kind {
+        case "cpu":
+            usual = Prefs.shared.alertCPU
+            current = metrics.cpuPercent
+            subject = L("CPU", "CPU")
+        case "mem":
+            usual = Prefs.shared.alertMem
+            current = metrics.memUsedPercent
+            subject = L("内存", "Memory")
+        case "disk":
+            usual = Prefs.shared.alertDisk
+            current = metrics.diskUsedPercent
+            subject = L("磁盘", "Disk")
+        default:
+            usual = 0
+            current = 0
+            subject = event.kind
+        }
+        return SentinelLogEntry(kind: event.kind, subject: subject,
+                                usual: usual, current: current, unit: "%",
+                                detail: event.title)
+    }
+
+    /// 哨兵告警的日志记录：进程名/p95/当前值都从既有 AlertContext 读取。
+    private func sentinelLogEntry(for alert: SentinelAlert, context: AlertContext) -> SentinelLogEntry {
+        let subject: String
+        if let name = context.cpu?.processName, !name.isEmpty {
+            subject = name
+        } else if alert.kind == "system_baseline" {
+            subject = L("整机 CPU", "System CPU")
+        } else if alert.pid > 0 {
+            subject = "PID \(alert.pid)"
+        } else {
+            subject = alert.title
+        }
+        return SentinelLogEntry(kind: alert.kind, subject: subject,
+                                usual: context.cpu?.usualP95,
+                                current: context.cpu?.currentPercent,
+                                unit: "%",
+                                detail: alert.title)
     }
 
     // MARK: - 深链 / 通知动作
@@ -193,6 +249,8 @@ final class AppState: ObservableObject {
                     self.checkAlerts(m)
                     ReminderService.check(metrics: m)
                 }
+                // 日报：服务内部按「当日首次尝试 + 距上次 ≥20h」节流，平时是一次内存判断。
+                DailyReportService.shared.deliverIfDue()
                 if !sysAlerts.isEmpty { self.postSentinelAlerts(sysAlerts) }
                 self.checkSamplingStatsProbe()
                 self.schedule()
