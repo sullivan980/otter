@@ -21,6 +21,11 @@ final class Prefs {
         case lastCleanAt        // 上次清理时间（Unix 秒）
         case lastCleanBytes     // 上次清理释放字节数
         case sampleInterval     // 空闲采样间隔（秒，默认 5s）
+        case adaptiveSampling   // P5 自适应采样（空闲自动降频，默认开）
+        case sentinelEnabled    // P2 海獭哨兵总开关（默认开）
+        case sentinelProcessEnabled // 每进程基线告警（默认开）
+        case sentinelSystemEnabled  // 整机基线告警（默认开）
+        case sentinelCadence    // 哨兵进程快照节拍（秒，默认 15s）
     }
 
     private func bool(_ k: Key, default def: Bool) -> Bool {
@@ -76,6 +81,24 @@ final class Prefs {
         set {
             d.set(min(30.0, max(2.0, newValue)), forKey: Key.sampleInterval.rawValue)
         }
+    }
+
+    /// 自适应采样（P5）：隐藏态按 novelty 在 1–30s 之间自动调频。关掉退回固定空闲间隔。
+    var adaptiveSampling: Bool { get { bool(.adaptiveSampling, default: true) } set { d.set(newValue, forKey: Key.adaptiveSampling.rawValue) } }
+
+    /// 海獭哨兵（P2）总开关：默认开；单个进程样本不足时静默（学习期）。
+    var sentinelEnabled: Bool { get { bool(.sentinelEnabled, default: true) } set { d.set(newValue, forKey: Key.sentinelEnabled.rawValue) } }
+    /// 每类告警独立开关：进程基线偏差 / 整机基线偏差。
+    var sentinelProcessEnabled: Bool { get { bool(.sentinelProcessEnabled, default: true) } set { d.set(newValue, forKey: Key.sentinelProcessEnabled.rawValue) } }
+    var sentinelSystemEnabled: Bool { get { bool(.sentinelSystemEnabled, default: true) } set { d.set(newValue, forKey: Key.sentinelSystemEnabled.rawValue) } }
+
+    /// 哨兵进程快照节拍（秒）：默认 15s（=1 小时学满 240 样本），可选 1/5/15 分钟。
+    var sentinelCadence: Double {
+        get {
+            guard d.object(forKey: Key.sentinelCadence.rawValue) != nil else { return 15 }
+            return min(900.0, max(15.0, d.double(forKey: Key.sentinelCadence.rawValue)))
+        }
+        set { d.set(min(900.0, max(15.0, newValue)), forKey: Key.sentinelCadence.rawValue) }
     }
 
     var updateFeedURL: String {

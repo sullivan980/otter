@@ -2,13 +2,23 @@ import Foundation
 import Combine
 
 /// 全局状态：指标 + 窗口联动。所有写操作都在主线程。
+///
+/// 采样节奏（P5）：
+/// - HUD 可见：固定 1s（实时曲线与 TOP 进程优先），每次唤醒刷新全部指标；
+/// - HUD 隐藏：自适应 1–30s（`AdaptiveSampling`：novelty / CUSUM 驱动），
+///   每次唤醒刷新贵指标，内存这类廉价指标另有 5s 下限，未到期的拍沿用上次值；
+/// - 告警开启时 CPU 指标下限 5s（保告警时效）；
+/// - 定时器改成**一次性链**：每拍结算后按新间隔安排下一次唤醒，fire 计数才是真实节拍。
+///
+/// 哨兵定时器（P2）独立于指标定时器：HUD 隐藏态每 `sentinelCadence`（默认 15s）
+/// 做一次轻量进程快照；HUD 可见态不发定时器，直接复用采样器的进程快照（零额外 syscall）。
 final class AppState: ObservableObject {
     @Published var metrics = SystemMetrics.zero
     @Published var hudVisible = false {
         didSet {
             guard oldValue != hudVisible else { return }
             if hudVisible && !isPaused { tick() }
-            schedule()
+            rescheduleAll()
         }
     }
     @Published var selectedSection: String = "clean"
@@ -20,7 +30,14 @@ final class AppState: ObservableObject {
     var openMainSection: ((String) -> Void)?
 
     private var timer: Timer?
+    private var sentinelTimer: Timer?
     private var prefsObserver: NSObjectProtocol?
+
+    /// 当前隐藏态间隔（秒），由 `AdaptiveSampling` 每拍结算。
+    private var cadenceInterval: Double = AdaptiveCadence.defaultInterval
+    /// 分层采样计划器：贵指标跟自适应节拍，廉价指标固定 5s 下限。
+    private var planner = MetricScopePlanner()
+    private let statsProbeStarted = ProcessInfo.processInfo.systemUptime
 
     init() {
         prefsObserver = NotificationCenter.default.addObserver(
@@ -28,7 +45,7 @@ final class AppState: ObservableObject {
             object: nil,
             queue: .main
         ) { [weak self] _ in
-            self?.schedule()
+            self?.rescheduleAll()
         }
     }
 
@@ -37,20 +54,54 @@ final class AppState: ObservableObject {
     }
 
     func start() {
+        SamplingCounters.shared.reset()
+        startStatsProbeTimer()
+        AdaptiveSampling.shared.reset()
+        cadenceInterval = AdaptiveSampling.shared.startInterval
         tick()
         isPaused = false
-        schedule()
+        rescheduleAll()
     }
 
-    /// 采样节奏：面板可见 1s（实时曲线与 TOP 进程），隐藏按用户设定（默认 5s，仅系统级聚合）。
+    /// 安排下一次唤醒。隐藏态用自适应间隔，可见态固定 1s。
     private func schedule() {
         guard !isPaused else { return }
         timer?.invalidate()
-        let interval: TimeInterval = hudVisible ? 1.0 : Prefs.shared.sampleInterval
-        let t = Timer(timeInterval: interval, repeats: true) { [weak self] _ in self?.tick() }
+        let interval: TimeInterval = hudVisible ? 1.0 : max(1.0, cadenceInterval)
+        let t = Timer(timeInterval: interval, repeats: false) { [weak self] _ in self?.tick() }
         t.tolerance = hudVisible ? 0.1 : min(1.0, interval * 0.2)
         RunLoop.main.add(t, forMode: .common)
         timer = t
+    }
+
+    /// 指标定时器与哨兵定时器分开重排：指标每拍都会重排自己（一次性链），
+    /// 但不能因此把哨兵定时器一起 invalidate——否则自适应节拍快于哨兵节拍时，
+    /// 哨兵定时器永远活不到第一次 fire（实测会把 sentinelPolls 卡在 0）。
+    private func rescheduleAll() {
+        schedule()
+        scheduleSentinel()
+    }
+
+    /// 哨兵进程快照定时器：只在「HUD 隐藏 + 哨兵开着」时存在，关掉即零采样开销。
+    private func scheduleSentinel() {
+        sentinelTimer?.invalidate()
+        sentinelTimer = nil
+        guard !isPaused, !hudVisible, ProcessSentinel.shared.isActive else { return }
+        let interval = max(15.0, Prefs.shared.sentinelCadence)
+        let t = Timer(timeInterval: interval, repeats: true) { [weak self] _ in
+            guard let self, !self.isPaused, !self.hudVisible else { return }
+            guard ProcessSentinel.shared.isActive else { return }
+            SamplingCounters.shared.noteSentinelPoll()
+            // 快照 ~1ms 级别，放后台队列，不占主线程。
+            DispatchQueue.global(qos: .utility).async {
+                let alerts = ProcessSentinel.shared.poll()
+                guard !alerts.isEmpty else { return }
+                DispatchQueue.main.async { self.postSentinelAlerts(alerts) }
+            }
+        }
+        t.tolerance = min(2.0, interval * 0.2)
+        RunLoop.main.add(t, forMode: .common)
+        sentinelTimer = t
     }
 
     /// 暂停/恢复采集（菜单栏「暂停采集」用）：暂停时停 timer，恢复立即采样一次。
@@ -58,6 +109,8 @@ final class AppState: ObservableObject {
         if paused {
             timer?.invalidate()
             timer = nil
+            sentinelTimer?.invalidate()
+            sentinelTimer = nil
             isPaused = true
         } else {
             start()
@@ -76,17 +129,75 @@ final class AppState: ObservableObject {
         }
     }
 
+    private func postSentinelAlerts(_ alerts: [SentinelAlert]) {
+        for alert in alerts {
+            Notifications.shared.post(title: alert.title, body: alert.body)
+            OtterLog.shared.add("哨兵：\(alert.title) \(alert.body)")
+        }
+    }
+
     func tick() {
+        guard !isPaused else { return }
+        let visible = hudVisible
+        let now = ProcessInfo.processInfo.systemUptime
+        let networkWanted = Prefs.shared.showUp || Prefs.shared.showDown
+        guard let scope = planner.plan(now: now, visible: visible,
+                                       cadence: cadenceInterval, networkWanted: networkWanted) else {
+            schedule()
+            return
+        }
+        let heavyDue = scope.cpu
+        SamplingCounters.shared.noteWakeUp(interval: visible ? 1.0 : heavyDue ? max(1.0, cadenceInterval) : 0, at: now)
+        if heavyDue && !visible { SamplingCounters.shared.noteHeavySample(visible: false) }
+        if scope.memory { SamplingCounters.shared.noteCheapSample() }
+
         let s = sampler
-        let needProcesses = hudVisible
-        let needNetwork = hudVisible || Prefs.shared.showUp || Prefs.shared.showDown
         DispatchQueue.global(qos: .utility).async { [weak self] in
-            let m = s.sample(includeProcesses: needProcesses, includeNetwork: needNetwork)
+            let m = s.sample(scope: scope)
+            // 整机基线（P2 第二类告警）只在贵指标真正刷新时喂，避免把沿用的旧值当新样本。
+            let sysAlerts: [SentinelAlert] = scope.cpu
+                ? ProcessSentinel.shared.observeSystem(cpuPercent: m.cpuPercent, now: Date())
+                : []
             DispatchQueue.main.async {
-                self?.metrics = m
-                self?.checkAlerts(m)
-                ReminderService.check(metrics: m)
+                guard let self else { return }
+                self.metrics = m
+                if scope.cpu { self.updateCadence(with: m) }
+                if heavyDue {
+                    self.checkAlerts(m)
+                    ReminderService.check(metrics: m)
+                }
+                if !sysAlerts.isEmpty { self.postSentinelAlerts(sysAlerts) }
+                self.checkSamplingStatsProbe()
+                self.schedule()
             }
         }
+    }
+
+    private func updateCadence(with m: SystemMetrics) {
+        guard !hudVisible else { return }
+        cadenceInterval = AdaptiveSampling.shared.observe(m)
+    }
+
+    /// 验收钩子的准点投递：到点就落盘退出，不受自适应节拍的下一次唤醒拖后。
+    private func startStatsProbeTimer() {
+        let env = ProcessInfo.processInfo.environment
+        guard let path = env["OTTER_SAMPLING_STATS"], !path.isEmpty else { return }
+        let limit = Double(env["OTTER_SAMPLING_STATS_AFTER"] ?? "") ?? 180
+        let t = Timer(timeInterval: max(5, limit), repeats: false) { _ in
+            SamplingCounters.shared.writeJSON(to: path)
+            exit(0)
+        }
+        RunLoop.main.add(t, forMode: .common)
+    }
+
+    /// 验收钩子：`OTTER_SAMPLING_STATS=<path>` + `OTTER_SAMPLING_STATS_AFTER=<秒>`，
+    /// 到点把采样计数器写成 JSON 并退出（ps 不接受 powermetrics 的替代口径）。
+    private func checkSamplingStatsProbe() {
+        let env = ProcessInfo.processInfo.environment
+        guard let path = env["OTTER_SAMPLING_STATS"], !path.isEmpty else { return }
+        let limit = Double(env["OTTER_SAMPLING_STATS_AFTER"] ?? "") ?? 180
+        guard ProcessInfo.processInfo.systemUptime - statsProbeStarted >= limit else { return }
+        SamplingCounters.shared.writeJSON(to: path)
+        exit(0)
     }
 }

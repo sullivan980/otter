@@ -9,12 +9,16 @@ import Darwin
 ///   used ≈ App 内存（internal - purgeable）+ wired + compressed，贴近活动监视器口径。
 /// - 磁盘：`statfs("/")`。
 /// - 网络：`getifaddrs` 读取各网卡 `if_data`（排除 lo0），逐网卡差分后求和，单位 B/s。
-/// - TOP3 进程：libproc `proc_listallpids` + `proc_pid_rusage`，CPU 时间差分换算百分比、`ri_phys_footprint` 取内存。
+/// - TOP3 进程：libproc `proc_listallpids` + `proc_pid_rusage`（`ProcessProbe`），
+///   排序键 0.5×瞬时 + 0.5×EWMA(τ≈10s) 抗抖，进程名走 60s 缓存。
 /// - 核数 / 开机时长。
 ///
-/// 线程安全：所有可变差分状态都由同一把锁保护，`sample()` 可被任意队列调用（AppState 每 2s 调用一次）。
+/// 分层采样（P5）：`sample(scope:)` 允许只刷一部分指标——自适应节拍把贵指标（CPU tick /
+/// statfs / getifaddrs）拉长到 30s 时，内存（廉价）仍按 5s 下限刷新；未刷新的指标沿用上次值。
+///
+/// 线程安全：所有可变差分状态都由同一把锁保护，`sample()` 可被任意队列调用。
 /// 采样过程不持有任何长生命周期资源：host_processor_info 的缓冲区用 vm_deallocate 释放，
-/// getifaddrs 用 freeifaddrs 释放，进程快照每轮重建，避免内存增长。
+/// getifaddrs 用 freeifaddrs 释放，进程差分表按轮复用，避免内存增长。
 final class RealMetricsSampler: MetricsSampling {
 
     // MARK: - 差分状态
@@ -29,10 +33,14 @@ final class RealMetricsSampler: MetricsSampling {
     /// 上一次网络采样时间（单调时钟，纳秒）。
     private var prevNetTime: UInt64 = 0
 
-    /// 上一次进程 CPU 时间（纳秒）与内存 footprint。
-    private var prevProcCPU: [Int32: UInt64] = [:]
-    /// 上一次进程采样时间（单调时钟，纳秒）。
-    private var prevProcTime: UInt64 = 0
+    /// 进程 CPU 时间差分表（固定 16B/行，按 pid 排序的连续数组）。
+    private let procDeltas = ProcDeltaTable()
+    /// TOP 排序器（瞬时 + EWMA 混合键）。
+    private let ranker = TopProcessRanker()
+
+    /// 上一次完整采样的结果：分层采样时未刷新的字段沿用这里的值。
+    private var cached = SystemMetrics()
+    private var hasCached = false
 
     // MARK: - 常量
 
@@ -40,14 +48,8 @@ final class RealMetricsSampler: MetricsSampling {
     private let coreCount: Int
     private let memTotal: UInt64
     private let pageSize: UInt64
-    /// mach 绝对时间与纳秒的换算系数（Apple Silicon 上通常是 125/3，不能假设 1:1）。
-    private let timebaseNumer: UInt64
-    private let timebaseDenom: UInt64
 
-    /// 单进程名称缓冲区长度（procrustes 默认 MAXCOMLEN=16，这里留足并截断显示）。
-    private static let procNameLength: Int = 128
-    /// uid 进程总数上限保护，避免异常环境无限扩容。
-    private static let maxPIDCount: Int = 8192
+    /// 单进程名称缓冲不再需要（`ProcNameCache` 自己管）。
 
     init() {
         hostPort = mach_host_self()
@@ -59,75 +61,65 @@ final class RealMetricsSampler: MetricsSampling {
         } else {
             pageSize = 4096
         }
-        var timebase = mach_timebase_info_data_t()
-        if mach_timebase_info(&timebase) == KERN_SUCCESS, timebase.numer > 0, timebase.denom > 0 {
-            timebaseNumer = UInt64(timebase.numer)
-            timebaseDenom = UInt64(timebase.denom)
-        } else {
-            timebaseNumer = 1
-            timebaseDenom = 1
-        }
     }
 
     deinit {
         mach_port_deallocate(mach_task_self_, hostPort)
     }
 
-    /// mach absolute time 单位 → 纳秒。
-    /// 注意：proc_pid_rusage 的 ri_user_time/ri_system_time 是 mach 绝对时间单位（不是纳秒），
-    /// 必须按 timebase 换算，否则 CPU 百分比会低估约 40 倍。
-    private func machToNanos(_ units: UInt64) -> UInt64 {
-        if timebaseNumer == timebaseDenom { return units }
-        let (product, overflow) = units.multipliedReportingOverflow(by: timebaseNumer)
-        if overflow {
-            // 极端大值（理论上数百年 CPU 时间）才可能溢出，退化为先除后乘。
-            return (units / timebaseDenom) * timebaseNumer
-        }
-        return product / timebaseDenom
-    }
-
     // MARK: - MetricsSampling
 
     func sample(includeProcesses: Bool, includeNetwork: Bool) -> SystemMetrics {
+        sample(scope: MetricScope(cpu: true, memory: true, disk: true,
+                                  network: includeNetwork, processes: includeProcesses))
+    }
+
+    func sample(scope: MetricScope) -> SystemMetrics {
         lock.lock()
         defer { lock.unlock() }
 
-        var m = SystemMetrics()
+        var m = hasCached ? cached : SystemMetrics()
         m.timestamp = Date()
         m.coreCount = coreCount
         m.uptime = ProcessInfo.processInfo.systemUptime
 
-        let cpu = sampleCPU()
-        m.cpuPercent = cpu.total
-        m.cpuCores = cpu.cores
+        if scope.cpu {
+            let cpu = sampleCPU()
+            m.cpuPercent = cpu.total
+            m.cpuCores = cpu.cores
+        }
 
-        let mem = sampleMemory()
-        m.memUsedBytes = mem.used
-        m.memTotalBytes = mem.total
-        m.memUsedPercent = mem.total > 0 ? min(100, max(0, Double(mem.used) / Double(mem.total) * 100)) : 0
+        if scope.memory {
+            let mem = sampleMemory()
+            m.memUsedBytes = mem.used
+            m.memTotalBytes = mem.total
+            m.memUsedPercent = mem.total > 0 ? min(100, max(0, Double(mem.used) / Double(mem.total) * 100)) : 0
+        }
 
-        let disk = sampleDisk()
-        m.diskTotalBytes = disk.total
-        m.diskUsedBytes = disk.used
-        m.diskUsedPercent = disk.total > 0 ? min(100, max(0, Double(disk.used) / Double(disk.total) * 100)) : 0
+        if scope.disk {
+            let disk = sampleDisk()
+            m.diskTotalBytes = disk.total
+            m.diskUsedBytes = disk.used
+            m.diskUsedPercent = disk.total > 0 ? min(100, max(0, Double(disk.used) / Double(disk.total) * 100)) : 0
+        }
 
-        if includeNetwork {
+        if scope.network {
             let net = sampleNetwork()
             m.downBytesPerSec = net.rxPerSec
             m.upBytesPerSec = net.txPerSec
-        } else if !prevNet.isEmpty {
+        } else if !prevNet.isEmpty && !scope.cpu {
+            // 只在「明确不关心网络」的轻量拍清空差分基线，避免下次真正采样时算出跨小时平均。
             prevNet.removeAll(keepingCapacity: false)
             prevNetTime = 0
         }
 
-        if includeProcesses {
+        if scope.processes {
             m.topProcesses = sampleProcesses()
-        } else if !prevProcCPU.isEmpty {
-            prevProcCPU.removeAll(keepingCapacity: false)
-            prevProcTime = 0
         }
 
         m.isReady = true
+        cached = m
+        hasCached = true
         return m
     }
 
@@ -263,87 +255,42 @@ final class RealMetricsSampler: MetricsSampling {
 
     // MARK: - TOP 进程
 
+    /// 进程快照 → 瞬时 CPU → 混合键排序 → 只给上榜的 3 个解析名字。
+    ///
+    /// 成本拆分（P5）：快照是唯一不可省的 syscall 部分；名字解析曾经是每拍几百次
+    /// `proc_name`，现在只解析上榜的 3 个且 60s 缓存，HUD 可见态进程采样成本预期省 30–50%。
     private func sampleProcesses() -> [TopProcess] {
-        // 先取数量，再按实际数量分配，避免固定上限截断。
-        let rawCount = proc_listallpids(nil, 0)
-        guard rawCount > 0 else { return [] }
-        let capacity = min(Int(rawCount) + 64, Self.maxPIDCount)
-        var pids = [pid_t](repeating: 0, count: capacity)
-        let n = proc_listallpids(&pids, Int32(capacity * MemoryLayout<pid_t>.stride))
-        guard n > 0 else { return [] }
+        let rows = ProcessProbe.snapshot()
+        guard !rows.isEmpty else { return [] }
+        SamplingCounters.shared.noteProcessScan()
 
-        let now = DispatchTime.now().uptimeNanoseconds
-        let elapsed = prevProcTime > 0 && now > prevProcTime ? Double(now - prevProcTime) / 1_000_000_000.0 : 0
-        var nextCPU: [Int32: UInt64] = [:]
-        nextCPU.reserveCapacity(Int(n))
-        var rows: [TopProcess] = []
-        rows.reserveCapacity(Int(n))
+        let wall = Date().timeIntervalSince1970
+        var instant = procDeltas.update(rows, wall: wall)
+        // 长时间没采样（例如 HUD 关闭一小时后再打开）：不拿「一小时平均值」冒充瞬时值。
+        let elapsed = procDeltas.lastElapsed
+        if elapsed > 60 { instant = [:] }
 
-        for i in 0..<Int(n) {
-            let pid = pids[i]
-            guard pid > 0 else { continue }
+        var startById: [Int32: UInt32] = [:]
+        startById.reserveCapacity(rows.count)
+        for row in rows { startById[row.pid] = row.startSec }
 
-            var usage = rusage_info_v2()
-            let kr = withUnsafeMutablePointer(to: &usage) { ptr -> Int32 in
-                ptr.withMemoryRebound(to: rusage_info_t?.self, capacity: 1) { infoPtr in
-                    proc_pid_rusage(pid, RUSAGE_INFO_V2, infoPtr)
-                }
+        var tops: [TopProcess]
+        if !procDeltas.hasBaseline || instant.isEmpty {
+            // 首轮没有 CPU 基线：按内存排序，避免 TOP3 全是 0 造成误解。
+            tops = rows.sorted { $0.memBytes > $1.memBytes }.prefix(3).map {
+                TopProcess(id: $0.pid, name: "", cpuPercent: 0, memBytes: $0.memBytes)
             }
-            // 其他用户/系统进程可能返回 EPERM，读不到就跳过（不伪造 0）。
-            guard kr == 0 else { continue }
-
-            let cpuNs = machToNanos(usage.ri_user_time + usage.ri_system_time)
-            nextCPU[pid] = cpuNs
-
-            var cpuPercent: Double = 0
-            if elapsed > 0, let old = prevProcCPU[pid], cpuNs >= old {
-                // 单核归一（与活动监视器/ps 的 %CPU 口径一致，多线程进程可超过 100）。
-                cpuPercent = Double(cpuNs - old) / (elapsed * 1_000_000_000.0) * 100
-            }
-
-            let name = processName(pid: pid)
-            rows.append(TopProcess(id: pid,
-                                   name: name,
-                                   cpuPercent: max(0, cpuPercent),
-                                   memBytes: usage.ri_phys_footprint))
-        }
-
-        prevProcCPU = nextCPU
-        prevProcTime = now
-
-        // 首轮没有 CPU 基线：按内存排序，避免 TOP3 全是 0 造成误解。
-        if elapsed <= 0 {
-            rows.sort { $0.memBytes > $1.memBytes }
         } else {
-            rows.sort { lhs, rhs in
-                if lhs.cpuPercent == rhs.cpuPercent { return lhs.memBytes > rhs.memBytes }
-                return lhs.cpuPercent > rhs.cpuPercent
-            }
+            tops = ranker.rank(rows, instant: instant, elapsed: elapsed, limit: 3)
         }
-        return Array(rows.prefix(3))
-    }
+        tops = tops.map { row in
+            let start = startById[row.id] ?? 0
+            let name = ProcNameCache.shared.name(pid: row.id, startSec: start, now: wall)
+            return TopProcess(id: row.id, name: name, cpuPercent: row.cpuPercent, memBytes: row.memBytes)
+        }
 
-    private func processName(pid: Int32) -> String {
-        var buffer = [CChar](repeating: 0, count: Self.procNameLength)
-        let ok = buffer.withUnsafeMutableBufferPointer { ptr -> Bool in
-            guard let base = ptr.baseAddress else { return false }
-            return proc_name(pid, base, UInt32(ptr.count)) > 0
-        }
-        if ok {
-            let name = String(cString: buffer)
-            if !name.isEmpty { return name }
-        }
-        // 回退：用可执行文件路径的 basename（受权限限制可能拿不到）。
-        var pathBuffer = [CChar](repeating: 0, count: 4096)
-        let pathOK = pathBuffer.withUnsafeMutableBufferPointer { ptr -> Bool in
-            guard let base = ptr.baseAddress else { return false }
-            return proc_pidpath(pid, base, UInt32(ptr.count)) > 0
-        }
-        if pathOK {
-            let path = String(cString: pathBuffer)
-            let base = (path as NSString).lastPathComponent
-            if !base.isEmpty { return base }
-        }
-        return "pid \(pid)"
+        // 哨兵（P2）顺手更新每进程基线：HUD 可见态零额外 syscall（复用这次快照）。
+        ProcessSentinel.shared.ingest(rows, now: Date())
+        return tops
     }
 }

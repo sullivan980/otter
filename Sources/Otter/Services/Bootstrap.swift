@@ -89,6 +89,12 @@ func runSelfTest(mode: String) {
         runSelfTestDiskIndexUI()
     case "trend-seed":
         runSelfTestTrendSeed()
+    case "sentinel":
+        runSelfTestSentinel()
+    case "sampling":
+        runSelfTestSampling()
+    case "sentinel-demo":
+        runSelfTestSentinelDemo()
     default:
         emitSelfTestJSON(["mode": mode, "ok": false, "error": "未知自测模式"])
     }
@@ -987,13 +993,13 @@ private func emitSelfTestRawJSON(_ raw: String) {
     emitSelfTestJSON(object)
 }
 
-private func roundTo(_ value: Double, _ places: Int) -> Double {
+func roundTo(_ value: Double, _ places: Int) -> Double {
     let scale = pow(10.0, Double(places))
     return (value * scale).rounded() / scale
 }
 
 /// 打印一行 JSON（键排序保证可复现），并在 OTTER_SELFTEST_OUT 指定时落盘。
-private func emitSelfTestJSON(_ dictionary: [String: Any]) {
+func emitSelfTestJSON(_ dictionary: [String: Any]) {
     let json: String
     if let data = try? JSONSerialization.data(withJSONObject: dictionary, options: [.sortedKeys]),
        let text = String(data: data, encoding: .utf8) {
@@ -1007,5 +1013,24 @@ private func emitSelfTestJSON(_ dictionary: [String: Any]) {
     if let outPath = ProcessInfo.processInfo.environment["OTTER_SELFTEST_OUT"], !outPath.isEmpty {
         try? json.write(toFile: outPath, atomically: true, encoding: .utf8)
     }
+    exit(0)
+}
+
+// MARK: - sentinel-demo（通知样式截图用：只发一条示例通知，不改任何状态）
+
+/// 用生产文案格式发一条「基线偏差」通知，停留若干秒供 `screencapture` 抓横幅。
+/// 仅 OTTER_SELFTEST=sentinel-demo 时使用；不读进程、不写偏好。
+private func runSelfTestSentinelDemo() {
+    let alert = ProcessSentinel.makeProcessAlert(name: "Google Chrome",
+                                                 pid: 0,
+                                                 instant: 18.4,
+                                                 p95: 1.2,
+                                                 ratio: 15.3,
+                                                 sigma: 4.2,
+                                                 step: true,
+                                                 sustained: 34)
+    Notifications.shared.post(title: alert.title, body: alert.body)
+    DispatchQueue.main.asyncAfter(deadline: .now() + 8) { exit(0) }
+    RunLoop.main.run(until: Date().addingTimeInterval(10))
     exit(0)
 }

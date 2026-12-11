@@ -28,11 +28,35 @@ struct SystemMetrics {
     static let zero = SystemMetrics()
 }
 
+/// 一次采样要刷新哪些指标（P5 分层采样的输入）。
+///
+/// 分层动机：`host_statistics64`（内存）是廉价指标，`host_processor_info` / `statfs` /
+/// `getifaddrs` 是贵指标；自适应节拍只作用在贵指标上，廉价指标走固定 5s 下限。
+struct MetricScope {
+    var cpu: Bool = true
+    var memory: Bool = true
+    var disk: Bool = true
+    var network: Bool = false
+    var processes: Bool = false
+
+    static let all = MetricScope()
+    /// 只刷内存（廉价层）。
+    static let memoryOnly = MetricScope(cpu: false, memory: true, disk: false)
+    /// 贵指标全刷、跳过内存。
+    static let heavyOnly = MetricScope(cpu: true, memory: false, disk: true)
+}
+
 protocol MetricsSampling: AnyObject {
     func sample(includeProcesses: Bool, includeNetwork: Bool) -> SystemMetrics
+    func sample(scope: MetricScope) -> SystemMetrics
 }
 
 extension MetricsSampling {
+    /// 默认实现：不支持分层的采样器（如 StubSampler）退化为一次性全采。
+    func sample(scope: MetricScope) -> SystemMetrics {
+        sample(includeProcesses: scope.processes, includeNetwork: scope.network)
+    }
+
     func sample() -> SystemMetrics {
         sample(includeProcesses: true, includeNetwork: true)
     }
