@@ -76,6 +76,12 @@ final class StatusBarController: NSObject {
             .sink { [weak self] _ in self?.refresh(force: true) }
             .store(in: &cancellables)
 
+        // 表情态：告警/暂停/6h 到期只推一次 @Published，不做轮询。
+        MenuBarMoodController.shared.$mood
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in self?.refresh(force: true) }
+            .store(in: &cancellables)
+
         refresh(force: true)
     }
 
@@ -164,6 +170,8 @@ final class StatusBarController: NSObject {
         lastRenderedAt = now
         let m = state.metrics
         let preset = MenuBarPreset.current()
+        let showIcon = Prefs.shared.menuBarShowIcon
+            || ProcessInfo.processInfo.environment["OTTER_MENUBAR_ICON"] == "1"
         let appearance = NSApp.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) ?? .aqua
         let signature = [
             preset.rawValue,
@@ -171,8 +179,9 @@ final class StatusBarController: NSObject {
             String(m.isReady),
             appearance.rawValue,
             String(state.isPaused),
-            String(Prefs.shared.menuBarShowIcon),
+            String(showIcon),
             Prefs.shared.menuBarStyle,
+            MenuBarMoodController.shared.mood.rawValue,
             Self.prefsSignature(),
         ].joined(separator: "|")
         guard force || signature != lastSignature else { return }
@@ -189,13 +198,15 @@ final class StatusBarController: NSObject {
         }
 
         // 獭图标可关（默认关）；关闭后只显示指标文字。
-        button.image = Prefs.shared.menuBarShowIcon ? MenuBarGlyph.brandTemplate() : nil
+        button.image = showIcon
+            ? MenuBarGlyph.expressionTemplate(for: MenuBarMoodController.shared.mood)
+            : nil
         button.imagePosition = .imageLeading
         item.length = NSStatusItem.variableLength
 
         let trend: MetricKind? = preset == .single ? kinds.first : nil
         let menuBarStyle = MenuBarStyleStore.shared.effectiveStyle
-        let menuBarShowIcon = Prefs.shared.menuBarShowIcon
+        let menuBarShowIcon = showIcon
         let widthKey = "\(kinds.map(\.rawValue).joined(separator: ","))|\(menuBarStyle.id)|\(menuBarShowIcon)"
         let target: CGFloat
         if widthKey == cachedWidthKey {
@@ -224,7 +235,7 @@ final class StatusBarController: NSObject {
     private func applyIconOnly(_ button: NSStatusBarButton) {
         item.length = NSStatusItem.squareLength
         button.attributedTitle = NSAttributedString(string: "")
-        button.image = MenuBarGlyph.brandTemplate()
+        button.image = MenuBarGlyph.expressionTemplate(for: MenuBarMoodController.shared.mood)
     }
 
     /// 当前预设要显示的指标（自定义会同时应用勾选与排序）
