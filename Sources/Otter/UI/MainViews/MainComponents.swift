@@ -389,7 +389,8 @@ enum FailureText {
         if isProtected(s) { return L("受保护的路径，已跳过", "Protected path; skipped") }
         if isMissing(s) { return L("项目已不存在", "Item no longer exists") }
         if isPermission(s) { return L("没有访问权限", "No access permission") }
-        return s
+        // 未知原文不进主文案：统一人话结论，系统原文只放在「技术细节」折叠区。
+        return L("系统拒绝了这次操作", "The system refused this operation")
     }
 
     /// 拆 "路径：原因"（中文冒号优先，英文冒号兜底）。
@@ -435,8 +436,8 @@ enum FailureText {
     /// 打开「系统设置 → 隐私与安全性 → 完全磁盘访问权限」。
     static func openFullDiskAccessSettings() {
         let candidates = [
-            "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Privacy_AllFiles",
             "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles",
+            "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Privacy_AllFiles",
         ]
         for raw in candidates {
             if let url = URL(string: raw), NSWorkspace.shared.open(url) { return }
@@ -480,6 +481,7 @@ struct TrashFailureDetail: View {
                     }
                 }
             }
+            TechnicalDetailDisclosure(text: failures.joined(separator: "\n"))
             if needsGuidance {
                 Button {
                     FailureText.openFullDiskAccessSettings()
@@ -497,5 +499,30 @@ struct TrashFailureDetail: View {
         .padding(DS.md)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(DS.fill, in: DS.shape(DS.rowRadius))
+    }
+}
+
+/// 系统原文折叠区：失败横幅主文案只放人话结论，原文收在这里。
+struct TechnicalDetailDisclosure: View {
+    let text: String
+    @State private var expanded = false
+
+    var body: some View {
+        if !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            DisclosureGroup(isExpanded: $expanded) {
+                Text(text)
+                    .font(.system(size: 10, design: .monospaced))
+                    .foregroundStyle(.secondary)
+                    .textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.top, DS.xs)
+            } label: {
+                Text(L("技术细节", "Technical details"))
+                    .font(.caption2)
+                    .foregroundStyle(.tertiary)
+            }
+            .padding(.horizontal, DS.sm)
+        }
     }
 }
