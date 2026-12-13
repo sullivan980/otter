@@ -1,6 +1,6 @@
 {
-  "version": "0.32.3",
-  "dmg": "https://raw.githubusercontent.com/sullivan980/otter/master/dist/Otter-0.32.3.dmg",
+  "version": "0.32.4",
+  "dmg": "https://raw.githubusercontent.com/sullivan980/otter/master/dist/Otter-0.32.4.dmg",
   "page": "https://github.com/sullivan980/otter/releases",
-  "notes": "卸载分区重做：进页即用、千级列表不卡、人话失败态"
+  "notes": "应用体积跨会话缓存（二次进入秒出）+ 完全磁盘访问预检与失败重试"
 }
