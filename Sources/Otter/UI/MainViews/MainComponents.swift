@@ -526,3 +526,109 @@ struct TechnicalDetailDisclosure: View {
         }
     }
 }
+
+
+// MARK: - 完全磁盘访问提示条
+
+/// 页头的 FDA 提示：可关闭；两个动作（打开系统设置 / 知道了）。
+struct PermissionBanner: View {
+    let title: String
+    let message: String
+    let onOpenSettings: () -> Void
+    let onDismiss: () -> Void
+
+    var body: some View {
+        HStack(alignment: .top, spacing: DS.md) {
+            Image(systemName: "lock.shield.fill")
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(Color(nsColor: .systemOrange))
+                .padding(.top, 1)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title).font(.callout.weight(.medium))
+                Text(message)
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: DS.sm)
+            HStack(spacing: DS.sm) {
+                Button(L("打开系统设置", "Open System Settings"), action: onOpenSettings)
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                Button(L("知道了", "Got it"), action: onDismiss)
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+            }
+        }
+        .padding(.horizontal, DS.md)
+        .padding(.vertical, 10)
+        .background(Color(nsColor: .systemOrange).opacity(0.09), in: DS.shape(DS.rowRadius))
+        .overlay(DS.shape(DS.rowRadius)
+            .strokeBorder(Color(nsColor: .systemOrange).opacity(0.22), lineWidth: DS.hairline))
+    }
+}
+
+// MARK: - 废纸篓失败横幅（含权限类一键重试）
+
+/// 部分失败横幅：主文案 = 结论 + 影响；权限类失败额外给「重新尝试」。
+/// 系统原文只出现在展开后的「技术细节」里。
+struct TrashFailureBanner: View {
+    let report: TrashReport
+    @Binding var showDetails: Bool
+    var onRetry: (() -> Void)? = nil
+
+    private var permissionLike: Bool { FailureText.needsPermissionGuidance(report.failures) }
+
+    private var message: String {
+        if !showDetails, permissionLike {
+            return L("这些项目仍在原处，未被删除。若刚在系统设置里授权，请重开 Otter 后再点「重新尝试」——权限要重开 App 才生效。",
+                     "These items are still in place and were not deleted. If you just granted access, reopen Otter before retrying — the permission takes effect after a restart.")
+        }
+        return L("这些项目仍在原处，未被删除。可以重试；若反复失败，多为缺少「完全磁盘访问权限」。",
+                 "These items are still in place and were not deleted. Retry; repeated failures usually mean Full Disk Access is missing.")
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: DS.sm) {
+            HStack(alignment: .top, spacing: DS.md) {
+                Image(systemName: BannerKind.warning.icon)
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(Color(nsColor: .systemOrange))
+                    .padding(.top, 1)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(L("已移入 \(report.moved) 项，\(report.failures.count) 项未能移动",
+                           "Moved \(report.moved), \(report.failures.count) failed"))
+                        .font(.callout.weight(.medium))
+                    if !showDetails {
+                        Text(message)
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                Spacer(minLength: DS.sm)
+                HStack(spacing: DS.sm) {
+                    if permissionLike, let onRetry = onRetry {
+                        Button(L("重新尝试", "Try Again"), action: onRetry)
+                            .buttonStyle(.borderedProminent)
+                            .controlSize(.small)
+                    }
+                    Button(showDetails ? L("收起原因", "Hide reasons") : L("查看原因", "Show reasons")) {
+                        showDetails.toggle()
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                }
+            }
+            .padding(.horizontal, DS.md)
+            .padding(.vertical, 10)
+            .background(Color(nsColor: .systemOrange).opacity(0.09), in: DS.shape(DS.rowRadius))
+            .overlay(DS.shape(DS.rowRadius)
+                .strokeBorder(Color(nsColor: .systemOrange).opacity(0.22), lineWidth: DS.hairline))
+
+            if showDetails {
+                TrashFailureDetail(failures: report.failures)
+            }
+        }
+    }
+}

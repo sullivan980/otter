@@ -519,23 +519,11 @@ struct OrphanPane: View {
                 }
             }
             if let report = model.trashReport, !report.failures.isEmpty {
-                VStack(alignment: .leading, spacing: DS.sm) {
-                    StatusBanner(kind: .warning,
-                                 title: L("已移入 \(report.moved) 项，\(report.failures.count) 项未能移动",
-                                          "Moved \(report.moved), \(report.failures.count) failed"),
-                                 message: model.showTrashFailures
-                                     ? nil
-                                     : L("这些项目仍在原处，未被删除。可以重试；若反复失败，多为缺少「完全磁盘访问权限」。",
-                                         "These items are still in place and were not deleted. Retry; repeated failures usually mean Full Disk Access is missing."),
-                                 actionTitle: model.showTrashFailures
-                                     ? L("收起原因", "Hide reasons")
-                                     : L("查看原因", "Show reasons")) {
-                        model.showTrashFailures.toggle()
-                    }
-                    if model.showTrashFailures {
-                        TrashFailureDetail(failures: report.failures)
-                    }
-                }
+                TrashFailureBanner(
+                    report: report,
+                    showDetails: $model.showTrashFailures,
+                    onRetry: model.selectedIds.isEmpty ? nil : { model.trashSelected() }
+                )
             }
         }
         .padding(.horizontal, DS.pageInset)

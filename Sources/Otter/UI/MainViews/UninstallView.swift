@@ -74,6 +74,25 @@ final class UninstallViewModel: ObservableObject {
 
     var serviceReady: Bool { Services.shared.uninstall != nil }
     var isBusy: Bool { isLoadingApps || isScanning || isTrashing }
+
+    // MARK: 完全磁盘访问预检（本会话只探一次）
+
+    @Published private(set) var fullDiskAccess: FullDiskAccessStatus = .unknown
+    @Published private(set) var fdaBannerDismissed = false
+    private var didProbeFDA = false
+
+    var showsFDABanner: Bool { fullDiskAccess == .denied && !fdaBannerDismissed }
+
+    /// 进入卸载分区 / 首次删除前调用；结果缓存在本会话，重开 App 才会再探测。
+    func probeFullDiskAccessIfNeeded() {
+        guard !didProbeFDA else { return }
+        didProbeFDA = true
+        fullDiskAccess = FullDiskAccessProbe.status()
+    }
+
+    func dismissFDABanner() {
+        fdaBannerDismissed = true
+    }
     var selectedApp: AppItem? { apps.first { $0.id == selectedAppId } }
     var currentScan: UninstallScan? { selectedAppId.flatMap { scans[$0] } }
 
@@ -623,6 +642,19 @@ struct UninstallView: View {
                 }
             }
 
+            if model.showsFDABanner {
+                PermissionBanner(
+                    title: L("部分目录需要完全磁盘访问才能清理",
+                             "Some folders need Full Disk Access to clean"),
+                    message: L("不含权限时，其他应用的容器目录会失败，失败项会留在原处。",
+                               "Without it, other apps' container folders will fail and stay in place."),
+                    onOpenSettings: { FailureText.openFullDiskAccessSettings() },
+                    onDismiss: { model.dismissFDABanner() }
+                )
+                .padding(.horizontal, DS.pageInset)
+                .padding(.bottom, DS.md)
+            }
+
             if !model.serviceReady && ui.tab == .apps {
                 ServiceUnavailableView(section: L("卸载", "Uninstall")) { model.retryService() }
             } else if ui.tab == .apps {
@@ -640,6 +672,7 @@ struct UninstallView: View {
                !orphans.hasScanned, !orphans.isScanning {
                 orphans.scanOrphans()
             }
+            model.probeFullDiskAccessIfNeeded()
             // 首屏即用：只在「应用」子页自动枚举，避免进「疑似残留」时同时跑体积统计。
             if ui.tab == .apps { model.autoLoadIfNeeded() }
             model.autoScanIfRequested()
@@ -715,23 +748,11 @@ struct UninstallView: View {
     @ViewBuilder
     private var trashFailureBanner: some View {
         if let report = model.trashReport, !report.failures.isEmpty {
-            VStack(alignment: .leading, spacing: DS.sm) {
-                StatusBanner(kind: .warning,
-                             title: L("已移入 \(report.moved) 项，\(report.failures.count) 项未能移动",
-                                      "Moved \(report.moved), \(report.failures.count) failed"),
-                             message: model.showTrashFailures
-                                ? nil
-                                : L("这些项目仍在原处，未被删除。可以重试；若反复失败，多为缺少「完全磁盘访问权限」。",
-                                    "These items are still in place and were not deleted. Retry; repeated failures usually mean Full Disk Access is missing."),
-                             actionTitle: model.showTrashFailures
-                                ? L("收起原因", "Hide reasons")
-                                : L("查看原因", "Show reasons")) {
-                    model.showTrashFailures.toggle()
-                }
-                if model.showTrashFailures {
-                    TrashFailureDetail(failures: report.failures)
-                }
-            }
+            TrashFailureBanner(
+                report: report,
+                showDetails: $model.showTrashFailures,
+                onRetry: model.selectedIds.isEmpty ? nil : { model.trashSelected() }
+            )
             .padding(.horizontal, DS.pageInset)
             .padding(.bottom, DS.md)
         }
