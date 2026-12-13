@@ -673,9 +673,10 @@ extension DedupScanner {
     /// 所有断言结果走 JSON，由 tests/checks/dedup_check.py 复述。
     static func selfTestJSON() -> String {
         let fm = FileManager.default
-        let root = "/tmp/otter-dedup-fixture"
-        // 清场必须确认干净：残留的 hard/a-link.bin 会让 linkItem 失败，
-        // 断言就变成「硬链接组 3 个 inode」这种看不懂的数字。清不掉就直说。
+        // 每次运行用独立目录：上一轮遗留的 1 万个文件会让 removeItem 又慢又可能中途失败，
+        // 残留的 hard/a-link.bin 还会让 linkItem 撞车、断言变成看不懂的 inode 数。
+        let root = "/tmp/otter-dedup-fixture-\(ProcessInfo.processInfo.processIdentifier)"
+        // 清场仍要确认干净：清不掉就直说，别让后面的断言变成谜语。
         for _ in 0..<3 {
             try? fm.removeItem(atPath: root)
             if !fm.fileExists(atPath: root) { break }
@@ -882,6 +883,9 @@ extension DedupScanner {
             && selectionDefaultOK && hardlinkSelectionOK
             && cancelHonored
             && footprintPeak <= 60 * 1024 * 1024
+
+        // 收尾：fixture 只服务自测，跑完就删（失败不影响断言结果）。
+        try? fm.removeItem(atPath: root)
 
         return encode([
             "mode": "dedup",
