@@ -4,15 +4,25 @@ import SwiftUI
 // MARK: - 卸载分区 · 疑似残留（孤儿）子视图
 //
 // 与「应用」子页共用一个分区入口（不新增第 5 分区）。信任模型照搬卸载：
-// 显式扫描 → 全路径 + 体积 → 勾选（默认只勾高置信组）→ 二次确认 → 系统废纸篓。
-// 轻量化：无常驻 timer；离开分区即释放扫描结果与勾选（OrphanViewModel.leaveSection）。
+// 首次进入自动扫描（之后由用户显式重扫）→ 先出候选列表、再补体积 →
+// 全路径 + 体积 → 勾选（默认只勾高置信组）→ 二次确认 → 系统废纸篓。
+//
+// 轻量化：
+//   · 无常驻 timer；扫描进度由 Scanner 的 onUpdate/onProgress 驱动；
+//   · 低置信度分组默认折叠，展开后按 100 项分页，避免一次性构建上千行；
+//   · 离开分区即取消在途扫描并释放结果与勾选（OrphanViewModel.leaveSection）。
 
 final class OrphanViewModel: ObservableObject {
+    /// 低置信度分组每页行数（虚拟化：超过这个数量按页切换）。
+    static let lowPageSize = 100
+
     @Published private(set) var scan: OrphanScan?
     @Published private(set) var hasScanned = false
     @Published private(set) var isScanning = false
     @Published private(set) var progressText = ""
+    /// 扫描失败的人话标题；系统原文放在 errorDetail 里弱化显示。
     @Published private(set) var errorText: String?
+    @Published private(set) var errorDetail: String?
     @Published private(set) var noticeText: String?
     @Published private(set) var selectedIds: Set<String> = []
     @Published private(set) var isTrashing = false
@@ -20,14 +30,21 @@ final class OrphanViewModel: ObservableObject {
     @Published private(set) var trashReport: TrashReport?
     @Published var showTrashFailures = false
     @Published private(set) var stopped = false
-    @Published private(set) var lowExpanded = true
+    @Published private(set) var lowExpanded = false
+    @Published private(set) var lowPage = 0
+    /// 本轮扫描开始时间（进度卡显示「已用 Ns」；无 timer，随进度刷新）。
+    @Published private(set) var scanStartedAt: Date?
 
     private let scanner = OrphanScanner()
     private var lastProgressUpdate = Date.distantPast
+    private var lastProgressName = ""
+    private var didAutoScan = false
 
     var isBusy: Bool { isScanning || isTrashing }
     var highItems: [OrphanItem] { scan?.high ?? [] }
     var lowItems: [OrphanItem] { scan?.low ?? [] }
+    var phase: OrphanScanPhase { scan?.phase ?? .finding }
+    var isSizing: Bool { isScanning && phase == .sizing }
 
     /// 默认勾选规则（自测直接断言这条规则）：只勾高置信组，低置信度必须用户主动勾。
     static func defaultSelection(_ scan: OrphanScan) -> Set<String> {
@@ -45,11 +62,26 @@ final class OrphanViewModel: ObservableObject {
         isTrashing = false
         progressText = ""
         errorText = nil
+        errorDetail = nil
         noticeText = nil
         selectedIds = []
         trashReport = nil
         showTrashFailures = false
         stopped = false
+        lowExpanded = false
+        lowPage = 0
+        scanStartedAt = nil
+        didAutoScan = false
+        lastProgressName = ""
+    }
+
+    /// 首次进入「疑似残留」子页自动扫描一次（只在本分区会话内自动一次；
+    /// 离开分区后重置，重进时再自动一次，用户不再需要先点「扫描」）。
+    func autoScanIfNeeded() {
+        guard !didAutoScan else { return }
+        didAutoScan = true
+        guard !hasScanned, !isScanning, !isTrashing else { return }
+        scanOrphans()
     }
 
     // MARK: 扫描
@@ -59,43 +91,75 @@ final class OrphanViewModel: ObservableObject {
         isScanning = true
         stopped = false
         errorText = nil
+        errorDetail = nil
         noticeText = nil
         trashReport = nil
         showTrashFailures = false
-        progressText = L("正在反向扫描 ~/Library…", "Scanning ~/Library…")
+        lowExpanded = false
+        lowPage = 0
+        scanStartedAt = Date()
+        progressText = L("正在查找候选目录…", "Finding candidate folders…")
         lastProgressUpdate = Date.distantPast
-        scanner.scan(onProgress: { [weak self] count, name in
-            guard let self = self else { return }
-            // 进度节流：文件系统回调可能非常密集，500ms 更新一次即可。
+        lastProgressName = ""
+        scanner.scan(onProgress: { [weak self] _, name in
+            guard let self = self, self.isScanning else { return }
+            // 进度节流：文件系统回调可能非常密集，200ms 更新一次即可。
             let now = Date()
-            guard now.timeIntervalSince(self.lastProgressUpdate) > 0.5 else { return }
+            guard now.timeIntervalSince(self.lastProgressUpdate) > 0.2 else { return }
             self.lastProgressUpdate = now
-            self.progressText = L("正在统计 \(count) 项 · \(name)", "Checked \(count) items · \(name)")
+            self.lastProgressName = name
+        }, onUpdate: { [weak self] partial in
+            guard let self = self, self.isScanning else { return }
+            self.apply(partial)
         }, completion: { [weak self] result in
             guard let self = self else { return }
+            // 取消后 completion 不会被投递；这里只处理真实完成。
             self.isScanning = false
+            self.scanStartedAt = nil
             self.progressText = ""
             switch result {
             case .success(let scan):
-                self.scan = scan
-                self.hasScanned = true
+                self.apply(scan)
                 // 默认只勾选高置信组：低置信度疑似系统目录必须用户主动勾。
                 self.selectedIds = Self.defaultSelection(scan)
                 if scan.items.isEmpty {
                     self.noticeText = L("没有发现疑似孤儿残留。", "No suspected orphaned folders found.")
                 }
             case .failure(let error):
-                self.errorText = L("扫描失败：\(error.localizedDescription)", "Scan failed: \(error.localizedDescription)")
+                self.errorText = FailureText.scanFailureTitle(error.localizedDescription)
+                self.errorDetail = error.localizedDescription
             }
         })
     }
 
+    /// 停止扫描：保留已经找到的候选（未补完的体积显示为「—」），并保留高置信默认勾选。
     func cancelScan() {
         guard isScanning else { return }
         scanner.cancel()
         isScanning = false
         stopped = true
+        scanStartedAt = nil
         progressText = L("已停止扫描", "Scan stopped")
+        if let scan = scan {
+            hasScanned = true
+            selectedIds = Self.defaultSelection(scan)
+        }
+    }
+
+    private func apply(_ partial: OrphanScan) {
+        scan = partial
+        hasScanned = true
+        switch partial.phase {
+        case .finding:
+            progressText = L("正在查找候选 · 已发现 \(partial.items.count) 项",
+                             "Finding candidates · \(partial.items.count) found")
+        case .sizing:
+            let suffix = lastProgressName.isEmpty ? "" : " · \(lastProgressName)"
+            progressText = L("正在统计体积 \(partial.sizedCount)/\(partial.items.count)\(suffix)",
+                             "Sizing \(partial.sizedCount)/\(partial.items.count)\(suffix)")
+        case .done:
+            progressText = ""
+        }
     }
 
     // MARK: 勾选
@@ -125,7 +189,39 @@ final class OrphanViewModel: ObservableObject {
         }
     }
 
-    func toggleLowExpanded() { lowExpanded.toggle() }
+    func toggleLowExpanded() {
+        lowExpanded.toggle()
+        lowPage = 0
+    }
+
+    /// 验收/截图钩子：直接展开低置信度分组（只在显式设置环境变量时调用）。
+    func expandLowGroup() {
+        lowExpanded = true
+        lowPage = 0
+    }
+
+    // MARK: 低置信度分页
+
+    var lowTotalPages: Int {
+        let count = lowItems.count
+        guard count > 0 else { return 1 }
+        return (count + Self.lowPageSize - 1) / Self.lowPageSize
+    }
+
+    /// 当前页的低置信度条目（每页最多 100 行，避免上千行一次性构建）。
+    var lowPageItems: [OrphanItem] {
+        let all = lowItems
+        guard !all.isEmpty else { return [] }
+        let start = min(lowPage * Self.lowPageSize, max(0, all.count - 1))
+        let end = min(start + Self.lowPageSize, all.count)
+        return Array(all[start..<end])
+    }
+
+    func setLowPage(_ page: Int) {
+        lowPage = min(max(0, page), lowTotalPages - 1)
+    }
+
+    // MARK: 选中统计
 
     func selectedItems() -> [OrphanItem] {
         guard let scan = scan else { return [] }
@@ -136,8 +232,13 @@ final class OrphanViewModel: ObservableObject {
         selectedItems().reduce(Int64(0)) { $0 + $1.bytes }
     }
 
-    var selectedLowCount: Int {
-        selectedItems().filter { $0.confidence == .low }.count
+    /// 已选但体积还没统计完的项目数（停止扫描后可能出现）。
+    var selectedUnsizedCount: Int {
+        selectedItems().filter { !$0.sized }.count
+    }
+
+    var hasUnsizedResults: Bool {
+        !isScanning && (scan?.unsizedCount ?? 0) > 0
     }
 
     var confirmMessage: String {
@@ -145,6 +246,11 @@ final class OrphanViewModel: ObservableObject {
         let total = Fmt.bytes(Double(picked.reduce(Int64(0)) { $0 + $1.bytes }))
         var text = L("将把 \(LC(picked.count, "项疑似残留", "suspected item", "suspected items"))（共 \(total)）移入系统废纸篓，可在废纸篓还原。",
                      "Move \(LC(picked.count, "项疑似残留", "suspected item", "suspected items")) (\(total)) to Trash. Restorable from Trash.")
+        let unsized = picked.filter { !$0.sized }.count
+        if unsized > 0 {
+            text += "\n\n" + L("其中 \(unsized) 项体积未统计，显示的总量不含它们。",
+                              "\(unsized) of them have no size yet; the total above does not include them.")
+        }
         let low = picked.filter { $0.confidence == .low }.count
         if low > 0 {
             text += "\n\n" + L("其中 \(low) 项是低置信度（疑似系统或守护进程），删除后可能影响系统功能，请谨慎确认。",
@@ -160,6 +266,7 @@ final class OrphanViewModel: ObservableObject {
         guard !picked.isEmpty, !isTrashing else { return }
         isTrashing = true
         errorText = nil
+        errorDetail = nil
         noticeText = nil
         trashReport = nil
         showTrashFailures = false
@@ -176,7 +283,8 @@ final class OrphanViewModel: ObservableObject {
                     OrphanScan(items: remaining,
                                installedApps: current.installedApps,
                                scannedDirs: current.scannedDirs,
-                               usedSystemPrefixRule: current.usedSystemPrefixRule)
+                               usedSystemPrefixRule: current.usedSystemPrefixRule,
+                               phase: current.phase)
                 }
                 // 失败项保持勾选，便于用户查看原因后重试；成功项从勾选里去掉。
                 self.selectedIds = self.selectedIds.intersection(stillThere)
@@ -197,8 +305,14 @@ final class OrphanViewModel: ObservableObject {
                                         "All selected suspected leftovers were moved to Trash; restorable.")
                 }
             case .failure(let error):
-                self.errorText = L("移入废纸篓失败：\(error.localizedDescription)",
-                                   "Move to Trash failed: \(error.localizedDescription)")
+                let raw = error.localizedDescription
+                if FailureText.isPermission(raw) {
+                    self.errorText = L("移入废纸篓失败：没有权限", "Move to Trash failed: no permission")
+                    self.errorDetail = raw
+                } else {
+                    self.errorText = L("移入废纸篓失败", "Move to Trash failed")
+                    self.errorDetail = raw
+                }
             }
         }
     }
@@ -219,7 +333,13 @@ struct OrphanPane: View {
             banners
             content
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-            if !model.selectedIds.isEmpty && !model.isScanning { bottomBar }
+            if showsBottomBar { bottomBar }
+        }
+        .onAppear {
+            model.autoScanIfNeeded()
+            if ProcessInfo.processInfo.environment["OTTER_ORPHANS_EXPAND"] == "1" {
+                model.expandLowGroup()
+            }
         }
         .alert(L("确认移入废纸篓？", "Move to Trash?"), isPresented: $ui.confirmTrash) {
             Button(L("取消", "Cancel"), role: .cancel) {}
@@ -229,51 +349,60 @@ struct OrphanPane: View {
         }
     }
 
+    private var showsBottomBar: Bool {
+        model.isScanning || model.isTrashing
+            || (model.hasScanned && !(model.scan?.items.isEmpty ?? true))
+    }
+
     // MARK: 横幅
 
     @ViewBuilder
     private var banners: some View {
         VStack(spacing: DS.sm) {
             if let error = model.errorText {
-                StatusBanner(kind: .error, title: error,
-                             actionTitle: L("重新扫描", "Rescan")) { model.scanOrphans() }
+                let permission = FailureText.isPermission(model.errorDetail ?? error)
+                StatusBanner(kind: .error,
+                             title: error,
+                             message: model.errorDetail,
+                             actionTitle: permission
+                                 ? L("打开系统设置", "Open System Settings")
+                                 : L("重新扫描", "Rescan")) {
+                    if permission {
+                        FailureText.openFullDiskAccessSettings()
+                    } else {
+                        model.scanOrphans()
+                    }
+                }
             }
             if let notice = model.noticeText {
                 StatusBanner(kind: .success, title: notice)
             }
             if model.stopped && !model.isScanning {
+                let found = model.scan?.items.count ?? 0
                 StatusBanner(kind: .info,
                              title: L("扫描已停止", "Scan stopped"),
-                             message: L("停止前扫描出的结果已保留；可继续操作或重新扫描。",
-                                        "Results collected before stopping are kept. Keep going or rescan."))
+                             message: found > 0
+                                 ? L("已保留停止前找到的 \(found) 项；体积未补完的显示为「—」。可以继续查看、清理或继续扫描。",
+                                     "Kept the \(found) item(s) found so far; unfinished sizes show as \"—\". Review, clean, or rescan.")
+                                 : L("还没有扫描出结果。可以继续扫描。", "Nothing found yet. You can rescan."),
+                             actionTitle: L("继续扫描", "Rescan")) { model.scanOrphans() }
             }
             if let report = model.trashReport, !report.failures.isEmpty {
                 VStack(alignment: .leading, spacing: DS.sm) {
                     StatusBanner(kind: .warning,
-                                 title: L("已移入 \(report.moved) 项，\(report.failures.count) 项失败",
+                                 title: L("已移入 \(report.moved) 项，\(report.failures.count) 项未能移动",
                                           "Moved \(report.moved), \(report.failures.count) failed"),
                                  message: model.showTrashFailures
-                                    ? nil
-                                    : L("未移入的项目仍在原处；展开可查看每项失败原因。",
-                                        "Failed items stay where they were. Expand to see why."),
+                                     ? nil
+                                     : L("这些项目仍在原处，可以重试；若反复失败，多半是缺少「完全磁盘访问权限」。",
+                                         "These items stay in place; retry if needed. Repeated failures usually mean Full Disk Access is missing."),
                                  actionTitle: model.showTrashFailures
-                                    ? L("收起原因", "Hide reasons")
-                                    : L("展开原因", "Show reasons")) {
+                                     ? L("收起原因", "Hide reasons")
+                                     : L("查看原因", "Show reasons")) {
                         model.showTrashFailures.toggle()
                     }
                     if model.showTrashFailures {
-                        VStack(alignment: .leading, spacing: DS.xs) {
-                            ForEach(report.failures, id: \.self) { reason in
-                                Text(reason)
-                                    .font(.system(size: 10.5, design: .monospaced))
-                                    .foregroundStyle(.secondary)
-                                    .textSelection(.enabled)
-                                    .fixedSize(horizontal: false, vertical: true)
-                            }
-                        }
-                        .padding(DS.md)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(DS.fill, in: DS.shape(DS.rowRadius))
+                        TrashFailureDetail(failures: report.failures)
                     }
                 }
             }
@@ -287,20 +416,15 @@ struct OrphanPane: View {
     @ViewBuilder
     private var content: some View {
         if model.isScanning {
-            PanelCard {
-                HStack(spacing: DS.md) {
-                    ProgressView().controlSize(.small)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(L("正在反向扫描 ~/Library…", "Scanning ~/Library…")).font(.callout.weight(.medium))
-                        Text(model.progressText).font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                    }
-                    Spacer()
-                    Button(L("停止", "Stop")) { model.cancelScan() }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
+            VStack(spacing: DS.md) {
+                scanningCard
+                    .padding(.horizontal, DS.pageInset)
+                if let scan = model.scan, !scan.items.isEmpty {
+                    resultList
+                } else {
+                    skeletonPreview
                 }
             }
-            .padding(.horizontal, DS.pageInset)
         } else if !model.hasScanned {
             EmptyStateView(icon: "questionmark.folder",
                            title: L("反向查找疑似孤儿残留", "Find Suspected Orphans"),
@@ -316,20 +440,88 @@ struct OrphanPane: View {
                            actionTitle: L("重新扫描", "Rescan")) { model.scanOrphans() }
                 .frame(maxHeight: .infinity)
         } else {
-            ScrollView {
-                VStack(alignment: .leading, spacing: DS.md) {
-                    summaryLine
-                    groupCard(.high)
-                    lowGroupCard
-                    Text(L("结果来自 ~/Library 的约定目录（Caches / Preferences / Application Support / Logs / Saved Application State / WebKit / HTTPStorages / Containers / Group Containers / LaunchAgents）。默认移入系统废纸篓，可从废纸篓还原。",
-                           "Results come from the conventional ~/Library folders (Caches / Preferences / Application Support / Logs / Saved Application State / WebKit / HTTPStorages / Containers / Group Containers / LaunchAgents). Items go to Trash and can be restored."))
+            resultList
+        }
+    }
+
+    /// 开始扫描、还没出第一批候选前的占位。
+    private var skeletonPreview: some View {
+        VStack(alignment: .leading, spacing: DS.sm) {
+            SkeletonList(rows: 7)
+            Text(L("正在枚举 ~/Library 的约定目录…", "Enumerating the conventional ~/Library folders…"))
+                .font(.caption2)
+                .foregroundStyle(.tertiary)
+                .padding(.horizontal, DS.pageInset)
+            Spacer(minLength: 0)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.top, DS.xs)
+    }
+
+    /// 扫描中的进度卡：阶段、已用时间、体积进度、停止。
+    private var scanningCard: some View {
+        PanelCard {
+            HStack(alignment: .top, spacing: DS.md) {
+                ProgressView().controlSize(.small).padding(.top, 2)
+                VStack(alignment: .leading, spacing: 5) {
+                    HStack(spacing: DS.sm) {
+                        Text(model.phase == .sizing
+                             ? L("正在统计体积…", "Sizing folders…")
+                             : L("正在查找候选目录…", "Finding candidate folders…"))
+                            .font(.callout.weight(.medium))
+                        Spacer(minLength: DS.sm)
+                        if let started = model.scanStartedAt {
+                            Text(L("已用 \(Int(Date().timeIntervalSince(started)))s",
+                                   "\(Int(Date().timeIntervalSince(started)))s"))
+                                .font(.caption)
+                                .monospacedDigit()
+                                .foregroundStyle(.tertiary)
+                        }
+                        Button(L("停止", "Stop")) { model.cancelScan() }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                    }
+                    if model.phase == .sizing, let scan = model.scan, !scan.items.isEmpty {
+                        ProgressView(value: Double(scan.sizedCount),
+                                     total: Double(max(1, scan.items.count)))
+                            .progressViewStyle(.linear)
+                            .controlSize(.small)
+                    }
+                    Text(model.progressText.isEmpty
+                         ? L("正在枚举 ~/Library 的约定目录…", "Enumerating the conventional ~/Library folders…")
+                         : model.progressText)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                    Text(L("列表先出现、体积随后补齐；停止后已找到的结果会保留。",
+                           "The list appears first and sizes fill in; stopping keeps what was found."))
                         .font(.caption2)
                         .foregroundStyle(.tertiary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
-                .padding(.horizontal, DS.pageInset)
-                .padding(.bottom, DS.lg)
             }
+        }
+    }
+
+    private var resultList: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: DS.md) {
+                summaryLine
+                if !model.highItems.isEmpty {
+                    groupCard(.high)
+                }
+                if !model.lowItems.isEmpty {
+                    lowGroupCard
+                }
+                Text(L("结果来自 ~/Library 的约定目录（Caches / Preferences / Application Support / Logs / Saved Application State / WebKit / HTTPStorages / Containers / Group Containers / LaunchAgents）。默认移入系统废纸篓，可从废纸篓还原。",
+                       "Results come from the conventional ~/Library folders (Caches / Preferences / Application Support / Logs / Saved Application State / WebKit / HTTPStorages / Containers / Group Containers / LaunchAgents). Items go to Trash and can be restored."))
+                    .font(.caption2)
+                    .foregroundStyle(.tertiary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .padding(.horizontal, DS.pageInset)
+            .padding(.bottom, DS.lg)
         }
     }
 
@@ -340,13 +532,22 @@ struct OrphanPane: View {
             StatChip(title: L("低置信", "Low"), value: "\(model.lowItems.count)", tint: .secondary)
             StatChip(title: L("合计", "Total"), value: Fmt.bytes(Double(model.scan?.totalBytes ?? 0)))
             Spacer()
-            Text(L("已安装应用 \(model.scan?.installedApps ?? 0) 个 · 已扫描 \(model.scan?.scannedDirs ?? 0) 个目录",
-                   "\(model.scan?.installedApps ?? 0) installed apps · \(model.scan?.scannedDirs ?? 0) folders scanned"))
-                .font(.caption)
-                .foregroundStyle(.tertiary)
-                .lineLimit(1)
+            VStack(alignment: .trailing, spacing: 1) {
+                Text(L("已安装应用 \(model.scan?.installedApps ?? 0) 个 · 已扫描 \(model.scan?.scannedDirs ?? 0) 个目录",
+                       "\(model.scan?.installedApps ?? 0) installed apps · \(model.scan?.scannedDirs ?? 0) folders scanned"))
+                    .font(.caption)
+                    .foregroundStyle(.tertiary)
+                    .lineLimit(1)
+                if model.hasUnsizedResults {
+                    Text(L("部分项目体积未统计", "Some sizes not computed yet"))
+                        .font(.caption2)
+                        .foregroundStyle(.tertiary)
+                }
+            }
         }
     }
+
+    // MARK: 分组
 
     private func groupCard(_ confidence: OrphanConfidence) -> some View {
         let items = model.items(confidence)
@@ -389,17 +590,121 @@ struct OrphanPane: View {
         )
     }
 
-    @ViewBuilder
+    /// 低置信度分组：默认折叠；展开后按 100 项分页，避免上千行一次性构建卡死。
     private var lowGroupCard: some View {
-        if !model.lowItems.isEmpty {
-            VStack(alignment: .leading, spacing: DS.sm) {
-                StatusBanner(kind: .warning,
-                             title: L("低置信度：疑似系统或守护进程", "Low confidence: likely system or daemon folders"),
-                             message: L("这些条目带系统前缀（如 com.apple.*）或属于已知系统守护进程。它们可能仍被系统进程使用，删除前请确认；默认不勾选。",
-                                        "These match system prefixes (e.g. com.apple.*) or known daemon naming. System processes may still use them; confirm before deleting. Unchecked by default."))
-                groupCard(.low)
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: DS.sm) {
+                Toggle("", isOn: Binding(
+                    get: { model.isGroupSelected(.low) },
+                    set: { _ in model.toggleGroup(.low) }
+                ))
+                .toggleStyle(.checkbox)
+                .labelsHidden()
+
+                Button {
+                    model.toggleLowExpanded()
+                } label: {
+                    HStack(spacing: DS.xs) {
+                        Image(systemName: model.lowExpanded ? "chevron.down" : "chevron.right")
+                            .font(.system(size: 9, weight: .semibold))
+                            .foregroundStyle(.secondary)
+                            .frame(width: 12, height: 16)
+                        Text(L("低置信度", "Low confidence"))
+                            .font(.callout.weight(.semibold))
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+
+                Text(LC(model.lowItems.count, "项", "item", "items"))
+                    .font(.caption)
+                    .foregroundStyle(.tertiary)
+                Spacer(minLength: DS.sm)
+                Text(Fmt.bytes(Double(model.lowItems.reduce(Int64(0)) { $0 + $1.bytes })))
+                    .font(.system(size: 12, weight: .semibold))
+                    .monospacedDigit()
+                    .foregroundStyle(model.isGroupSelected(.low) ? Color.primary : Color.secondary)
+            }
+            .padding(.horizontal, DS.md)
+            .padding(.top, 9)
+            .padding(.bottom, 3)
+            .background(DS.fill)
+
+            HStack(spacing: DS.xs) {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .font(.system(size: 9))
+                    .foregroundStyle(Color(nsColor: .systemOrange))
+                Text(L("疑似系统或守护进程目录，默认不勾选；展开后请逐项确认。",
+                       "Likely system or daemon folders; unchecked by default. Review each item before selecting."))
+                    .font(.caption2)
+                    .foregroundStyle(.tertiary)
+                    .lineLimit(2)
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, DS.md)
+            .padding(.bottom, 8)
+            .background(DS.fill)
+
+            if model.lowExpanded && !model.lowItems.isEmpty {
+                Rectangle().fill(DS.divider).frame(height: DS.hairline)
+                let pageItems = model.lowPageItems
+                VStack(spacing: 0) {
+                    ForEach(Array(pageItems.enumerated()), id: \.element.id) { index, item in
+                        if index > 0 {
+                            Rectangle().fill(DS.divider).frame(height: DS.hairline)
+                        }
+                        orphanRow(item)
+                    }
+                }
+                if model.lowTotalPages > 1 {
+                    Rectangle().fill(DS.divider).frame(height: DS.hairline)
+                    pager
+                }
             }
         }
+        .cardSurface(padding: nil)
+    }
+
+    private var pager: some View {
+        HStack(spacing: DS.sm) {
+            Button {
+                model.setLowPage(model.lowPage - 1)
+            } label: {
+                Image(systemName: "chevron.left").font(.system(size: 10, weight: .semibold))
+            }
+            .buttonStyle(.plain)
+            .foregroundStyle(model.lowPage > 0 ? Color.accentColor : Color.secondary.opacity(0.4))
+            .disabled(model.lowPage <= 0)
+
+            Text(L("第 \(model.lowPage + 1) / \(model.lowTotalPages) 页",
+                   "Page \(model.lowPage + 1) of \(model.lowTotalPages)"))
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .monospacedDigit()
+
+            Button {
+                model.setLowPage(model.lowPage + 1)
+            } label: {
+                Image(systemName: "chevron.right").font(.system(size: 10, weight: .semibold))
+            }
+            .buttonStyle(.plain)
+            .foregroundStyle(model.lowPage + 1 < model.lowTotalPages ? Color.accentColor : Color.secondary.opacity(0.4))
+            .disabled(model.lowPage + 1 >= model.lowTotalPages)
+
+            Text(LC(model.lowItems.count, "项 · 每页 \(OrphanViewModel.lowPageSize) 项",
+                    "item", "items"))
+                .font(.caption2)
+                .foregroundStyle(.tertiary)
+            Spacer(minLength: DS.sm)
+            Button(model.isGroupSelected(.low)
+                   ? L("取消全选本组", "Deselect Group")
+                   : L("全选本组", "Select Group")) { model.toggleGroup(.low) }
+                .buttonStyle(.plain)
+                .font(.caption)
+                .foregroundStyle(Color.accentColor)
+        }
+        .padding(.horizontal, DS.md)
+        .padding(.vertical, 7)
     }
 
     private func orphanRow(_ item: OrphanItem) -> some View {
@@ -426,18 +731,9 @@ struct OrphanPane: View {
                     .lineLimit(1)
                     .truncationMode(.middle)
                     .textSelection(.enabled)
-                if item.confidence == .low {
-                    Text(item.evidence)
-                        .font(.system(size: 9.5))
-                        .foregroundStyle(.tertiary)
-                        .lineLimit(1)
-                }
             }
             Spacer(minLength: DS.sm)
-            Text(Fmt.bytes(Double(item.bytes)))
-                .font(.system(size: 11, design: .monospaced))
-                .monospacedDigit()
-                .foregroundStyle(.secondary)
+            sizeLabel(item)
         }
         .padding(.horizontal, DS.md)
         .padding(.vertical, 6)
@@ -447,6 +743,24 @@ struct OrphanPane: View {
             Button(L("在 Finder 中显示", "Reveal in Finder")) {
                 NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: item.path)])
             }
+        }
+    }
+
+    @ViewBuilder
+    private func sizeLabel(_ item: OrphanItem) -> some View {
+        if item.sized {
+            Text(Fmt.bytes(Double(item.bytes)))
+                .font(.system(size: 11, design: .monospaced))
+                .monospacedDigit()
+                .foregroundStyle(.secondary)
+        } else if model.isScanning {
+            Text(L("统计中…", "Sizing…"))
+                .font(.system(size: 10, weight: .medium))
+                .foregroundStyle(.tertiary)
+        } else {
+            Text("—")
+                .font(.system(size: 11, design: .monospaced))
+                .foregroundStyle(.tertiary)
         }
     }
 
@@ -463,9 +777,14 @@ struct OrphanPane: View {
 
     private func bottomBarVariant(showSummary: Bool) -> some View {
         HStack(spacing: DS.md) {
-            if showSummary {
-                Text(L("已选 \(model.selectedIds.count) 项", "\(model.selectedIds.count) selected")
-                     + " · " + Fmt.bytes(Double(model.selectedBytes())))
+            if model.isTrashing {
+                ProgressView().controlSize(.small)
+                Text(L("正在移入废纸篓…", "Moving to Trash…"))
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            } else if showSummary {
+                Text(summaryText)
                     .font(.callout)
                     .foregroundStyle(.secondary)
                     .monospacedDigit()
@@ -473,14 +792,35 @@ struct OrphanPane: View {
                     .truncationMode(.tail)
             }
             Spacer(minLength: DS.sm)
-            Button(L("移入废纸篓…", "Move to Trash…")) {
-                ui.confirmTrash = true
+            if model.isScanning {
+                Button(L("扫描中…", "Scanning…")) {}
+                    .buttonStyle(.borderedProminent)
+                    .disabled(true)
+                    .fixedSize()
+                    .layoutPriority(1)
+            } else {
+                Button(L("移入废纸篓…", "Move to Trash…")) {
+                    ui.confirmTrash = true
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(Color(nsColor: .systemRed))
+                .disabled(model.selectedIds.isEmpty || model.isTrashing || model.isScanning)
+                .fixedSize()
+                .layoutPriority(1)
             }
-            .buttonStyle(.borderedProminent)
-            .tint(Color(nsColor: .systemRed))
-            .disabled(model.selectedIds.isEmpty || model.isTrashing || model.isScanning)
-            .fixedSize()
-            .layoutPriority(1)
         }
+    }
+
+    private var summaryText: String {
+        if model.isScanning {
+            return L("正在扫描 · 已发现 \(model.scan?.items.count ?? 0) 项",
+                     "Scanning · \(model.scan?.items.count ?? 0) found")
+        }
+        let unsized = model.selectedUnsizedCount
+        let base = L("已选 \(model.selectedIds.count) 项", "\(model.selectedIds.count) selected")
+            + " · " + Fmt.bytes(Double(model.selectedBytes()))
+        return unsized > 0
+            ? base + L("（另 \(unsized) 项未统计）", " (\(unsized) unsized)")
+            : base
     }
 }

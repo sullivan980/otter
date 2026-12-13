@@ -74,6 +74,13 @@ final class UninstallViewModel: ObservableObject {
 
     // MARK: 生命周期
 
+    /// 首次进入卸载分区自动枚举应用（顶层只读，很轻）：首屏不再要求先点「扫描应用」。
+    /// 应用列表与体积在会话内缓存；离开分区不清空，重进直接可用。
+    func autoLoadIfNeeded() {
+        guard !hasLoadedApps, !isLoadingApps, !isTrashing, serviceReady else { return }
+        scanApps()
+    }
+
     /// 验收钩子：OTTER_AUTO_SCAN=uninstall 时进页面自动枚举 + 选中第一个应用扫描残留。
     /// 正常使用不自动扫描，首屏保持「未扫描」引导。
     func autoScanIfRequested() {
@@ -598,7 +605,12 @@ struct UninstallView: View {
                !orphans.hasScanned, !orphans.isScanning {
                 orphans.scanOrphans()
             }
+            // 首屏即用：只在「应用」子页自动枚举，避免进「疑似残留」时同时跑体积统计。
+            if ui.tab == .apps { model.autoLoadIfNeeded() }
             model.autoScanIfRequested()
+        }
+        .onChange(of: ui.tab) { tab in
+            if tab == .apps { model.autoLoadIfNeeded() }
         }
         .onDisappear {
             model.leaveSection()
@@ -670,30 +682,19 @@ struct UninstallView: View {
         if let report = model.trashReport, !report.failures.isEmpty {
             VStack(alignment: .leading, spacing: DS.sm) {
                 StatusBanner(kind: .warning,
-                             title: L("已移入 \(report.moved) 项，\(report.failures.count) 项失败",
+                             title: L("已移入 \(report.moved) 项，\(report.failures.count) 项未能移动",
                                       "Moved \(report.moved), \(report.failures.count) failed"),
                              message: model.showTrashFailures
                                 ? nil
-                                : L("未移入的项目仍在原处；展开可查看每项失败原因。",
-                                    "Failed items stay where they were. Expand to see why."),
+                                : L("未移入的项目仍在原处；若反复失败，多半是缺少「完全磁盘访问权限」。",
+                                    "Failed items stay in place; repeated failures usually mean Full Disk Access is missing."),
                              actionTitle: model.showTrashFailures
                                 ? L("收起原因", "Hide reasons")
-                                : L("展开原因", "Show reasons")) {
+                                : L("查看原因", "Show reasons")) {
                     model.showTrashFailures.toggle()
                 }
                 if model.showTrashFailures {
-                    VStack(alignment: .leading, spacing: DS.xs) {
-                        ForEach(report.failures, id: \.self) { reason in
-                            Text(reason)
-                                .font(.system(size: 10.5, design: .monospaced))
-                                .foregroundStyle(.secondary)
-                                .textSelection(.enabled)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                    }
-                    .padding(DS.md)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(DS.fill, in: DS.shape(DS.rowRadius))
+                    TrashFailureDetail(failures: report.failures)
                 }
             }
             .padding(.horizontal, DS.pageInset)
@@ -723,6 +724,33 @@ struct UninstallView: View {
     // MARK: 左侧应用列表
 
     private var appListPane: some View {
+        Group {
+            if model.isLoadingApps && model.apps.isEmpty {
+                loadingAppList
+            } else {
+                appListBody
+            }
+        }
+        .frame(maxHeight: .infinity, alignment: .top)
+    }
+
+    /// 首屏骨架：自动枚举应用时先占住列表，不再显示「点击扫描」。
+    private var loadingAppList: some View {
+        VStack(alignment: .leading, spacing: DS.sm) {
+            HStack(spacing: DS.xs) {
+                ProgressView().controlSize(.mini)
+                Text(L("正在列出应用…", "Listing apps…"))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            .padding(.horizontal, DS.md)
+            .padding(.top, DS.xs)
+            SkeletonList(rows: 8)
+            Spacer(minLength: 0)
+        }
+    }
+
+    private var appListBody: some View {
         VStack(alignment: .leading, spacing: DS.sm) {
             UninstallSearchField(placeholder: L("搜索应用…", "Search apps…"), text: Binding(
                 get: { model.query },
@@ -807,7 +835,6 @@ struct UninstallView: View {
             }
         }
         .padding(.top, DS.xs)
-        .frame(maxHeight: .infinity, alignment: .top)
     }
 
     private func appRow(_ app: AppItem) -> some View {
@@ -851,7 +878,8 @@ struct UninstallView: View {
                 .monospacedDigit()
                 .foregroundStyle(selected ? Color.primary : Color.secondary)
         } else if model.isComputingSizes {
-            ProgressView().controlSize(.mini)
+            // 体积统计中：行内用静态占位，不在每行挂旋转指示器（整列一起转会显得吵）。
+            Text("—").font(.caption2).foregroundStyle(.tertiary)
         } else {
             Text("—").font(.caption2).foregroundStyle(.tertiary)
         }
@@ -879,7 +907,9 @@ struct UninstallView: View {
 
     @ViewBuilder
     private var detailPane: some View {
-        if let app = model.selectedApp {
+        if model.isLoadingApps && model.apps.isEmpty {
+            detailSkeleton
+        } else if let app = model.selectedApp {
             detailForApp(app)
         } else {
             EmptyStateView(icon: "cursorarrow.click.2",
@@ -890,6 +920,36 @@ struct UninstallView: View {
         }
     }
 
+    /// 右侧详情骨架：首屏枚举应用时与左侧同时出现，避免整页空着。
+    private var detailSkeleton: some View {
+        VStack(alignment: .leading, spacing: DS.md) {
+            PanelCard {
+                HStack(alignment: .center, spacing: DS.md) {
+                    RoundedRectangle(cornerRadius: 9, style: .continuous)
+                        .fill(DS.track)
+                        .frame(width: 40, height: 40)
+                    VStack(alignment: .leading, spacing: 6) {
+                        RoundedRectangle(cornerRadius: 3, style: .continuous)
+                            .fill(DS.track)
+                            .frame(width: 150, height: 12)
+                        RoundedRectangle(cornerRadius: 3, style: .continuous)
+                            .fill(DS.track.opacity(0.7))
+                            .frame(width: 240, height: 8)
+                    }
+                    Spacer(minLength: DS.sm)
+                }
+            }
+            .padding(.top, DS.xs)
+
+            Text(L("正在列出已安装应用…", "Listing installed apps…"))
+                .font(.caption)
+                .foregroundStyle(.tertiary)
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, DS.pageInset)
+        .frame(maxHeight: .infinity, alignment: .top)
+    }
+
     private func detailForApp(_ app: AppItem) -> some View {
         VStack(spacing: 0) {
             ScrollView {
@@ -897,8 +957,21 @@ struct UninstallView: View {
                     appHeader(app)
 
                     if let error = model.errorText {
-                        StatusBanner(kind: .error, title: error,
-                                     actionTitle: L("重新扫描", "Rescan")) { model.rescanSelected() }
+                        let permission = FailureText.isPermission(error)
+                        StatusBanner(kind: .error,
+                                     title: permission
+                                        ? L("没有权限完成这一步", "No permission for this step")
+                                        : error,
+                                     message: permission ? error : nil,
+                                     actionTitle: permission
+                                        ? L("打开系统设置", "Open System Settings")
+                                        : L("重新扫描", "Rescan")) {
+                            if permission {
+                                FailureText.openFullDiskAccessSettings()
+                            } else {
+                                model.rescanSelected()
+                            }
+                        }
                     }
 
                     if model.isScanning {
@@ -931,7 +1004,7 @@ struct UninstallView: View {
                 .padding(.bottom, DS.lg)
             }
 
-            if model.currentScan != nil && !model.isScanning {
+            if model.currentScan != nil || model.isScanning || model.isTrashing {
                 bottomBar
             }
         }
@@ -1099,7 +1172,19 @@ struct UninstallView: View {
 
     private func bottomBarVariant(showDeselect: Bool, showSummary: Bool) -> some View {
         HStack(spacing: DS.md) {
-            if showSummary {
+            if model.isTrashing {
+                ProgressView().controlSize(.small)
+                Text(L("正在移入废纸篓…", "Moving to Trash…"))
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            } else if model.isScanning {
+                ProgressView().controlSize(.small)
+                Text(L("正在扫描关联文件…", "Scanning related files…"))
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            } else if showSummary {
                 Text(selectedSummaryText(withPrefix: showDeselect))
                     .font(.callout)
                     .foregroundStyle(.secondary)
@@ -1110,7 +1195,7 @@ struct UninstallView: View {
                     .layoutPriority(0)
             }
             Spacer(minLength: DS.sm)
-            if showDeselect {
+            if showDeselect && !model.isScanning && !model.isTrashing {
                 Button(model.allSelected ? L("取消全选", "Deselect All") : L("全选", "Select All")) {
                     model.toggleAll()
                 }
@@ -1119,7 +1204,9 @@ struct UninstallView: View {
                 .fixedSize()
                 .layoutPriority(1)
             }
-            Button(L("移入废纸篓…", "Move to Trash…")) {
+            Button(model.isScanning
+                   ? L("扫描中…", "Scanning…")
+                   : (model.isTrashing ? L("正在移入…", "Moving…") : L("移入废纸篓…", "Move to Trash…"))) {
                 model.prepareTrashConfirmation()
                 ui.confirmTrash = true
             }
