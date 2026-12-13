@@ -39,3 +39,20 @@ SSH 443 配置已写入仓库本地（不污染全局 ~/.ssh/config）。
 ## 注意
 - 历史里仍包含已删除的 mole 代码，仓库当前为 Public；
   如需彻底移除历史，可在发布稳定版后重建一个干净仓库。
+## 应用内「检查更新」
+
+0.32+ 起应用自带更新检查（菜单栏右键「检查更新…」、设置 →「更新」）：
+
+1. 读仓库根 `update.json`（`https://raw.githubusercontent.com/sullivan980/otter/master/update.json`）；
+2. 远端版本 > 当前版本时提供「下载并安装」；
+3. 下载走 `update.json` 里的 `dmg` 地址 → 挂载 → 校验 bundle id / 版本 / 签名 → 退出后替换 `/Applications/Otter.app` 并重启。
+
+发版时两种投递方式二选一：
+
+- **GitHub Release**（CI 可用时）：打 tag → Actions 构建并上传 DMG、自动改 `update.json`；
+- **仓库内 DMG**（CI 不可用时）：把 DMG 放到 `dist/Otter-<version>.dmg`，`update.json` 的 `dmg` 指向对应 raw 地址。
+
+命令行验收：
+
+    ./build/Otter.app/Contents/MacOS/Otter --check-update
+    OTTER_UPDATE_CURRENT=0.31.0 ./build/Otter.app/Contents/MacOS/Otter --check-update   # 强制按旧版本比较
