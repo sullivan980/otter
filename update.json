@@ -1,6 +1,6 @@
 {
-  "version": "0.32.1",
-  "dmg": "https://raw.githubusercontent.com/sullivan980/otter/master/dist/Otter-0.32.1.dmg",
+  "version": "0.32.2",
+  "dmg": "https://raw.githubusercontent.com/sullivan980/otter/master/dist/Otter-0.32.2.dmg",
   "page": "https://github.com/sullivan980/otter/releases",
-  "notes": "新增「检查更新」：菜单栏右键 / 设置→更新，可一键下载并安装"
+  "notes": "卸载分区重做：进页即用、千级列表不再卡死、失败原因说人话"
 }
