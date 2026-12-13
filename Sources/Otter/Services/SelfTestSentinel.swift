@@ -133,10 +133,10 @@ private func physFootprintBytes() -> Int {
 ///
 /// footprint 的最小分配粒度是页（16KB）：逐轮无关分配会把 delta 整体抬高一页，
 /// 换算到每进程约 5.3B，二进制布局不同会出现 256 → 264/266.7 的整页跳变。
-/// 用 128 个实例 + 16 个预热实例把固定噪声压小，阈值放宽到 272B（最多约 3 页噪声），
-/// 结构体 stride（≤160B）与 state24 上限（≤10KB）仍按严格值断言。
+/// 用 1024 个实例 + 16 个预热实例把「整页噪声」摊薄到每进程 0.65B 量级，
+/// 阈值 272B 仍按严格测试口径断言；结构体 stride（≤160B）与 state24（≤10KB）不变。
 private func measurePerProcessBytes() -> (perProcess: Double, instances: Int, processes: Int) {
-    let instances = 128
+    let instances = 1024
     let processes = 24
     let ticks = 40
     let base = Date(timeIntervalSince1970: 1_700_000_000)
