@@ -1,0 +1,6 @@
+{
+  "version": "0.32.0",
+  "dmg": "https://raw.githubusercontent.com/sullivan980/otter/master/dist/Otter-0.32.0.dmg",
+  "page": "https://github.com/sullivan980/otter/releases",
+  "notes": "恢复「检查更新」：菜单栏右键 / 设置页可下载并安装"
+}
