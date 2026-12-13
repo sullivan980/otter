@@ -53,6 +53,10 @@ func runSelfTestOnboarding() {
         let d = decision(same, upgrade, completed: true)
         return !d.show
     }()
+    checks["gateUpgradeNotCompletedShows"] = {
+        let d = decision(same, upgrade, completed: false)
+        return d.show && d.storeStamp && !d.resetCompleted
+    }()
     checks["gateReinstallShows"] = {
         let d = decision(same, reinstall, completed: true)
         return d.show && d.resetCompleted && d.storeStamp

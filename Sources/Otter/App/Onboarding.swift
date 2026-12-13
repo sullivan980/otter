@@ -60,8 +60,10 @@ enum OnboardingGate {
             return OnboardingLaunchDecision(show: shouldShow, resetCompleted: false, storeStamp: true)
         }
         if stored.version != current.version {
-            // 升级：只更新指纹，不打扰已配置好的用户。
-            return OnboardingLaunchDecision(show: false, resetCompleted: false, storeStamp: true)
+            // 升级：已经做完引导的不打扰；从没被教过权限的用户仍看一次
+            //（0.32.x 之前的版本根本没有引导，跳过他们等于永远不教）。
+            let shouldShow = !completed && !legacyCompleted
+            return OnboardingLaunchDecision(show: shouldShow, resetCompleted: false, storeStamp: true)
         }
         if stored != current {
             // 同版本重装（路径/创建时间变了）：重置标记并重新引导。
