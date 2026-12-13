@@ -1,0 +1,6 @@
+{
+  "version": "0.32.5",
+  "dmg": "https://raw.githubusercontent.com/sullivan980/otter/master/dist/Otter-0.32.5.dmg",
+  "page": "https://github.com/sullivan980/otter/releases",
+  "notes": "首启权限引导：完全磁盘访问 / 通知 / 开机自启，装机就教明白"
+}
