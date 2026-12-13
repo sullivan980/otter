@@ -35,6 +35,8 @@ final class UninstallViewModel: ObservableObject {
     // MARK: 体积（后台逐行 + 会话内缓存）
 
     @Published private(set) var sizes: [String: Int64] = [:]
+    /// 来自跨会话缓存（mtime 未变）的体积；行内标「缓存」，不当作实时计算值。
+    @Published private(set) var cachedSizeIds: Set<String> = []
     @Published private(set) var isComputingSizes = false
     @Published private(set) var sizeStatus: String = ""
     /// 用户主动停止体积计算后，把「已停止计算体积」状态保留到下一次计算。
@@ -65,6 +67,7 @@ final class UninstallViewModel: ObservableObject {
 
     private var didAutoScan = false
     private var autoSelectPending = false
+    private let sizeCache = UninstallSizeCache()
 
     private let sizeLock = NSLock()
     private var sizeGeneration = 0
@@ -101,6 +104,8 @@ final class UninstallViewModel: ObservableObject {
     /// 保留应用列表与体积缓存（会话内缓存，避免每次进页重复枚举/递归）。
     func leaveSection() {
         cancelSizePass()
+        // 离开分区补最后一次写盘（节流窗口内可能还有未落盘的体积）。
+        sizeCache.flushIfNeeded(force: true)
         releaseIcons()
         clearSelection()
         scans = [:]
@@ -143,6 +148,7 @@ final class UninstallViewModel: ObservableObject {
                     self.hasLoadedApps = true
                     let ids = Set(list.map { $0.id })
                     self.sizes = self.sizes.filter { ids.contains($0.key) }
+                    self.cachedSizeIds = self.cachedSizeIds.filter { ids.contains($0) }
                     self.scans = self.scans.filter { ids.contains($0.key) }
                     if let selected = self.selectedAppId, !ids.contains(selected) {
                         self.clearSelection()
@@ -174,18 +180,31 @@ final class UninstallViewModel: ObservableObject {
         isComputingSizes = false
         sizeStopped = true
         sizeStatus = L("已停止计算体积", "Size calculation stopped")
+        sizeCache.flushIfNeeded(force: true)
     }
 
     private func computeSizes(force: Bool) {
         guard !apps.isEmpty else { return }
         sizeStopped = false
         if force {
+            // 显式「重算体积」：不吃缓存，全部按实时值重算。
             sizes = [:]
+            cachedSizeIds = []
         }
-        let pending = apps.filter { sizes[$0.id] == nil }
+
+        var pending: [AppItem] = []
+        for app in apps where sizes[app.id] == nil {
+            // 命中：路径存在且 mtime 未变 → 直接用缓存值（UI 行内标「缓存」）。
+            if !force, let cached = sizeCache.cachedSize(atPath: app.path) {
+                sizes[app.id] = cached
+                cachedSizeIds.insert(app.id)
+            } else {
+                pending.append(app)
+            }
+        }
         guard !pending.isEmpty else {
             isComputingSizes = false
-            sizeStatus = L("体积已全部计算", "Sizes ready")
+            sizeStatus = L("体积已就绪", "Sizes ready")
             return
         }
 
@@ -210,6 +229,10 @@ final class UninstallViewModel: ObservableObject {
                 DispatchQueue.main.async { [weak self] in
                     guard let self = self, self.sizeIsCurrent(generation) else { return }
                     self.sizes[app.id] = bytes
+                    self.cachedSizeIds.remove(app.id)
+                    // 合并写盘：回填过程中最多每 5s 一次；离开/停止时 force 补写。
+                    self.sizeCache.store(path: app.path, size: bytes)
+                    self.sizeCache.flushIfNeeded()
                     self.sizeStatus = L("正在后台计算体积 \(index + 1)/\(pending.count)",
                                         "Computing sizes \(index + 1)/\(pending.count)")
                 }
@@ -217,6 +240,7 @@ final class UninstallViewModel: ObservableObject {
             DispatchQueue.main.async { [weak self] in
                 guard let self = self, self.sizeIsCurrent(generation) else { return }
                 self.isComputingSizes = false
+                self.sizeCache.flushIfNeeded(force: true)
                 self.sizeStatus = L("体积计算完成", "Sizes ready")
             }
         }
@@ -881,13 +905,26 @@ struct UninstallView: View {
         .onAppear { model.loadIconIfNeeded(app) }
     }
 
+    /// 跨会话缓存命中标记：只标「缓存」，不冒充实时统计值。
+    private var cachedSizeTag: some View {
+        Text(L("缓存", "Cached"))
+            .font(.system(size: 9, weight: .medium))
+            .foregroundStyle(.tertiary)
+            .padding(.horizontal, 4)
+            .padding(.vertical, 1)
+            .background(DS.fill, in: Capsule())
+    }
+
     @ViewBuilder
     private func sizeLabel(_ app: AppItem, selected: Bool) -> some View {
         if let size = model.sizes[app.id] {
-            Text(Fmt.bytes(Double(size)))
-                .font(.system(size: 10.5, design: .monospaced))
-                .monospacedDigit()
-                .foregroundStyle(selected ? Color.primary : Color.secondary)
+            HStack(spacing: DS.xs) {
+                if model.cachedSizeIds.contains(app.id) { cachedSizeTag }
+                Text(Fmt.bytes(Double(size)))
+                    .font(.system(size: 10.5, design: .monospaced))
+                    .monospacedDigit()
+                    .foregroundStyle(selected ? Color.primary : Color.secondary)
+            }
         } else if model.isComputingSizes {
             // 体积统计中：行内用静态占位，不在每行挂旋转指示器（整列一起转会显得吵）。
             Text("—").font(.caption2).foregroundStyle(.tertiary)
@@ -1049,6 +1086,9 @@ struct UninstallView: View {
                     HStack(spacing: DS.sm) {
                         if let bundleId = app.bundleId {
                             UninstallKindTag(text: bundleId, tint: Color.secondary)
+                        }
+                        if model.cachedSizeIds.contains(app.id) {
+                            cachedSizeTag
                         }
                         if let size = model.sizes[app.id] {
                             Text(Fmt.bytes(Double(size)))
