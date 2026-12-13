@@ -53,6 +53,7 @@ private func importLaunchEnvironmentArguments() {
 // - uninstall：列出真实应用并扫描第一个应用的关联残留；
 // - uninstall-fixture：在 /tmp 自建假 app + 假 home 残留，验证「枚举 → 扫描 → 移入废纸篓」；
 // - orphans-fixture：在 /tmp 自建假 home 三类目录（可匹配 / 不可匹配 / 系统前缀），验证孤儿分级；
+// - onboarding：首启权限引导的纯逻辑（权限状态映射 / 跳过不再弹 / 深链 / 文案），不弹窗口；
 // - evidence：/tmp fixture 验证证据链（置信档 / 孤儿 / 证据串 / 排序 / 耗时增幅）；
 // - action：合成告警验证上下文字段、通知动作与带参深链（不真发通知、不执行处置）；
 // - dedup：/tmp fixture 验证重复大文件三级漏斗（S1 大小 / S2 首尾指纹 / S3 全量）；
@@ -80,6 +81,8 @@ func runSelfTest(mode: String) {
         runSelfTestUninstallFixture()
     case "orphans-fixture":
         runSelfTestOrphansFixture()
+    case "onboarding":
+        runSelfTestOnboarding()
     case "alerts":
         runSelfTestAlerts()
     case "battery":
