@@ -61,9 +61,9 @@ def main():
         "loginEnabled", "loginNotRegistered", "statusTextGranted", "statusTextRestart",
         "deepLinkPrimary", "deepLinkFallback", "deepLinkShared", "copyComplete",
         "forbiddenWords", "gateFreshShows", "gateFreshCompletedHidden",
-        "gateFreshLegacyHidden", "gateUpgradeHidden", "gateReinstallShows",
+        "gateFreshLegacyHidden", "gatePriorInstallHidden", "gateUpgradeHidden", "gateReinstallShows",
         "gateSameInstallDoneHidden", "gateSameInstallNotDoneShows", "gateEnvSkipHidden",
-        "autoCompleteBoth", "autoCompleteNeedsBothFdaOnly", "autoCompleteNeedsBothNotifOnly",
+        "priorInstallMarker", "autoCompleteBoth", "autoCompleteNeedsBothFdaOnly", "autoCompleteNeedsBothNotifOnly",
         "notificationsGrantedMapping", "stampRoundTrip", "markCompleted", "resetClears",
     ]
     missing = [key for key in required if key not in checks]

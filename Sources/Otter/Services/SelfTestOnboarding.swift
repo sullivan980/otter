@@ -36,15 +36,17 @@ func runSelfTestOnboarding() {
     let upgrade = OnboardingInstallStamp(path: "/Applications/Otter.app", created: 300, version: "1.1.0")
 
     func decision(_ stored: OnboardingInstallStamp?, _ stamp: OnboardingInstallStamp,
-                  completed: Bool, legacy: Bool = false, envSkip: Bool = false) -> OnboardingLaunchDecision {
+                  completed: Bool, legacy: Bool = false, priorInstall: Bool = false,
+                  envSkip: Bool = false) -> OnboardingLaunchDecision {
         OnboardingGate.decide(stored: stored, current: stamp, completed: completed,
-                              legacyCompleted: legacy, envSkip: envSkip)
+                              legacyCompleted: legacy, priorInstall: priorInstall, envSkip: envSkip)
     }
 
     let fresh = decision(nil, current, completed: false)
     checks["gateFreshShows"] = fresh.show && fresh.storeStamp && !fresh.resetCompleted
     checks["gateFreshCompletedHidden"] = !decision(nil, current, completed: true).show
     checks["gateFreshLegacyHidden"] = !decision(nil, current, completed: false, legacy: true).show
+    checks["gatePriorInstallHidden"] = !decision(nil, current, completed: false, priorInstall: true).show
     checks["gateUpgradeHidden"] = {
         let d = decision(same, upgrade, completed: true)
         return !d.show && d.storeStamp && !d.resetCompleted
@@ -78,6 +80,16 @@ func runSelfTestOnboarding() {
     let defaults = UserDefaults(suiteName: suite)!
     defaults.removePersistentDomain(forName: suite)
     checks["stampEmpty"] = OnboardingGate.loadStamp(defaults: defaults) == nil
+    checks["priorInstallMarker"] = {
+        let suiteName = "otter.selftest.onboarding.prior.\(UUID().uuidString)"
+        let d = UserDefaults(suiteName: suiteName)!
+        d.removePersistentDomain(forName: suiteName)
+        let empty = !OnboardingGate.hasPriorInstall(defaults: d)
+        d.set("custom", forKey: "menuBarStyle")
+        let marked = OnboardingGate.hasPriorInstall(defaults: d)
+        d.removePersistentDomain(forName: suiteName)
+        return empty && marked
+    }()
     OnboardingGate.saveStamp(current, defaults: defaults)
     checks["stampRoundTrip"] = OnboardingGate.loadStamp(defaults: defaults) == current
     OnboardingGate.markCompleted(defaults: defaults)

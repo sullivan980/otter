@@ -47,16 +47,30 @@ enum OnboardingGate {
     /// 重构前旧引导的完成标记：从旧版本升级上来的用户不再打扰。
     static let legacyCompletedKey = "otterOnboarded"
 
+    /// 没有安装指纹时，用旧偏好/旧引导标记判断「这台机器之前装过 Otter」，
+    /// 避免升级用户被当成全新安装打扰（本版本起会持续写安装指纹）。
+    static func hasPriorInstall(defaults: UserDefaults = .standard) -> Bool {
+        if defaults.bool(forKey: legacyCompletedKey) { return true }
+        let markers = [
+            "menuBarStyle", "menuBarPreset", "notificationsEnabled", "language",
+            "launchAtLogin", "sampleInterval", "adaptiveSampling", "sentinelEnabled",
+            "dailyReportEnabled", "alertsEnabled", "showCPU", "showMem", "showDisk",
+            "sentinelCadence",
+        ]
+        return markers.contains { defaults.object(forKey: $0) != nil }
+    }
+
     static func decide(stored: OnboardingInstallStamp?,
                        current: OnboardingInstallStamp,
                        completed: Bool,
                        legacyCompleted: Bool,
+                       priorInstall: Bool = false,
                        envSkip: Bool) -> OnboardingLaunchDecision {
         if envSkip {
             return OnboardingLaunchDecision(show: false, resetCompleted: false, storeStamp: false)
         }
         guard let stored = stored else {
-            let shouldShow = !completed && !legacyCompleted
+            let shouldShow = !completed && !legacyCompleted && !priorInstall
             return OnboardingLaunchDecision(show: shouldShow, resetCompleted: false, storeStamp: true)
         }
         if stored.version != current.version {
@@ -316,6 +330,7 @@ final class OnboardingController: NSObject, NSWindowDelegate {
             current: current,
             completed: defaults.bool(forKey: OnboardingGate.completedKey),
             legacyCompleted: defaults.bool(forKey: OnboardingGate.legacyCompletedKey),
+            priorInstall: OnboardingGate.hasPriorInstall(defaults: defaults),
             envSkip: false
         )
         if decision.storeStamp { OnboardingGate.saveStamp(current, defaults: defaults) }

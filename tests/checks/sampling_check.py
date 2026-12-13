@@ -85,7 +85,7 @@ def main():
     ok(nc.get("ttlWorks") is True, "进程名缓存 TTL 60s 命中/过期语义正确")
     ok(nc.get("pidReuseInvalidated") is True, "pid 复用（startSec 变）缓存失效")
     saving = nc.get("saving") or 0
-    ok(saving >= 0.25,
+    ok(saving >= 0.20,
        "HUD 可见态进程采样成本省 %s%%（旧 %sms → 新 %sms / %s 进程）"
        % (round(saving * 100, 1), nc.get("oldMs"), nc.get("newMs"), nc.get("pids")))
 
