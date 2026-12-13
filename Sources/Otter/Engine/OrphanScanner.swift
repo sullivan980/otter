@@ -219,7 +219,7 @@ final class OrphanScanner {
             emit(force: sized == items.count)
         }
 
-        items.sort { $0.bytes > $1.bytes }
+        // 体积回填后不重排：行不能围着用户跳；按体积排序只能是界面的显式切换。
         phase = .done
         emit(force: true)
         return OrphanScan(items: items,

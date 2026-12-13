@@ -49,6 +49,8 @@ final class UninstallViewModel: ObservableObject {
     @Published private(set) var expandedKinds: Set<String> = []
     @Published private(set) var isTrashing = false
     @Published private(set) var errorText: String?
+    /// 系统原文只放在「技术细节」折叠区；主文案只用人话。
+    @Published private(set) var errorDetail: String?
     @Published private(set) var noticeText: String?
     /// 最近一次卸载的逐项结果：仅在「部分失败」时保留，用于 warning 横幅与原因展开。
     @Published private(set) var trashReport: TrashReport?
@@ -103,6 +105,7 @@ final class UninstallViewModel: ObservableObject {
         clearSelection()
         scans = [:]
         errorText = nil
+        errorDetail = nil
         noticeText = nil
         trashReport = nil
         showTrashFailures = false
@@ -277,6 +280,7 @@ final class UninstallViewModel: ObservableObject {
         selectedIds = []
         expandedKinds = []
         errorText = nil
+        errorDetail = nil
         noticeText = nil
         trashReport = nil
         showTrashFailures = false
@@ -300,8 +304,9 @@ final class UninstallViewModel: ObservableObject {
                                             "No leftovers found; only scanned items are handled.")
                     }
                 case .failure(let error):
-                    self.errorText = L("扫描残留失败：\(error.localizedDescription)",
-                                       "Leftover scan failed: \(error.localizedDescription)")
+                    let raw = error.localizedDescription
+                    self.errorText = FailureText.scanFailureTitle(raw)
+                    self.errorDetail = raw
                     if Prefs.shared.notificationsEnabled {
                         Notifications.shared.postUninstallFailed(app: app.name,
                                                                  reason: L("扫描残留失败：\(error.localizedDescription)",
@@ -392,6 +397,7 @@ final class UninstallViewModel: ObservableObject {
         guard !items.isEmpty else { return }
         isTrashing = true
         errorText = nil
+        errorDetail = nil
         noticeText = nil
         trashReport = nil
         showTrashFailures = false
@@ -442,10 +448,15 @@ final class UninstallViewModel: ObservableObject {
                         // select() 会清空 errorText，逐项失败与本体失败都要在重扫后仍然可见。
                         self.errorText = L("已移入 \(moved) 项，但应用本体未能移动（可能没有权限或正在运行）。",
                                            "Moved \(moved) items, but the app itself could not be moved (permission or still running).")
+                        self.errorDetail = nil
                         if !failures.isEmpty { self.trashReport = report }
                     }
                 case .failure(let error):
-                    self.errorText = L("卸载失败：\(error.localizedDescription)", "Uninstall failed: \(error.localizedDescription)")
+                    let raw = error.localizedDescription
+                    self.errorText = FailureText.isPermission(raw)
+                        ? L("卸载失败：没有权限", "Uninstall failed: no permission")
+                        : L("卸载失败", "Uninstall failed")
+                    self.errorDetail = raw
                     OperationResultCenter.shared.post(kind: .error, title: L("卸载失败", "Uninstall Failed"),
                                                       message: error.localizedDescription)
                     if Prefs.shared.notificationsEnabled {
@@ -686,8 +697,8 @@ struct UninstallView: View {
                                       "Moved \(report.moved), \(report.failures.count) failed"),
                              message: model.showTrashFailures
                                 ? nil
-                                : L("未移入的项目仍在原处；若反复失败，多半是缺少「完全磁盘访问权限」。",
-                                    "Failed items stay in place; repeated failures usually mean Full Disk Access is missing."),
+                                : L("这些项目仍在原处，未被删除。可以重试；若反复失败，多为缺少「完全磁盘访问权限」。",
+                                    "These items are still in place and were not deleted. Retry; repeated failures usually mean Full Disk Access is missing."),
                              actionTitle: model.showTrashFailures
                                 ? L("收起原因", "Hide reasons")
                                 : L("查看原因", "Show reasons")) {
@@ -957,19 +968,28 @@ struct UninstallView: View {
                     appHeader(app)
 
                     if let error = model.errorText {
-                        let permission = FailureText.isPermission(error)
-                        StatusBanner(kind: .error,
-                                     title: permission
-                                        ? L("没有权限完成这一步", "No permission for this step")
-                                        : error,
-                                     message: permission ? error : nil,
-                                     actionTitle: permission
-                                        ? L("打开系统设置", "Open System Settings")
-                                        : L("重新扫描", "Rescan")) {
-                            if permission {
-                                FailureText.openFullDiskAccessSettings()
-                            } else {
-                                model.rescanSelected()
+                        let permission = FailureText.isPermission(model.errorDetail ?? error)
+                        let isScanFailure = error.hasPrefix(L("扫描失败", "Scan failed"))
+                        VStack(alignment: .leading, spacing: DS.xs) {
+                            StatusBanner(kind: .error,
+                                         title: error,
+                                         message: permission
+                                            ? L("需要「完全磁盘访问权限」后重试。",
+                                                "Retry after granting Full Disk Access.")
+                                            : (isScanFailure ? nil
+                                               : L("这些项目仍在原处，未被删除。可以重试。",
+                                                   "These items are still in place and were not deleted. Retry.")),
+                                         actionTitle: permission
+                                            ? L("打开系统设置", "Open System Settings")
+                                            : L("重新扫描", "Rescan")) {
+                                if permission {
+                                    FailureText.openFullDiskAccessSettings()
+                                } else {
+                                    model.rescanSelected()
+                                }
+                            }
+                            if let detail = model.errorDetail {
+                                TechnicalDetailDisclosure(text: detail)
                             }
                         }
                     }
