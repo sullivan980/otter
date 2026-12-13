@@ -658,6 +658,11 @@ extension DedupScanner {
         try handle.close()
     }
 
+    /// fixture 自检用：取 inode 号，确认硬链接真的共享 inode。
+    private static func inode(_ path: String) -> Int? {
+        (try? FileManager.default.attributesOfItem(atPath: path))?[.systemFileNumber] as? Int
+    }
+
     private static func setMtime(_ path: String, secondsAgo: TimeInterval) {
         try? FileManager.default.setAttributes(
             [.modificationDate: Date(timeIntervalSinceNow: -secondsAgo)],
@@ -669,7 +674,16 @@ extension DedupScanner {
     static func selfTestJSON() -> String {
         let fm = FileManager.default
         let root = "/tmp/otter-dedup-fixture"
-        try? fm.removeItem(atPath: root)
+        // 清场必须确认干净：残留的 hard/a-link.bin 会让 linkItem 失败，
+        // 断言就变成「硬链接组 3 个 inode」这种看不懂的数字。清不掉就直说。
+        for _ in 0..<3 {
+            try? fm.removeItem(atPath: root)
+            if !fm.fileExists(atPath: root) { break }
+            usleep(150_000)
+        }
+        if fm.fileExists(atPath: root) {
+            return "{\"mode\":\"dedup\",\"ok\":false,\"error\":\"fixture 目录清理失败：\(root)\"}"
+        }
         try? fm.createDirectory(atPath: root + "/dup", withIntermediateDirectories: true)
         try? fm.createDirectory(atPath: root + "/small", withIntermediateDirectories: true)
         try? fm.createDirectory(atPath: root + "/same", withIntermediateDirectories: true)
@@ -720,6 +734,9 @@ extension DedupScanner {
         let hardPattern = pattern(seed: 53, count: mb)
         try? write(path: root + "/hard/a.bin", data: hardPattern, repeats: 2)
         try? fm.linkItem(atPath: root + "/hard/a.bin", toPath: root + "/hard/a-link.bin")
+        if let a = inode(root + "/hard/a.bin"), let link = inode(root + "/hard/a-link.bin"), a != link {
+            return "{\"mode\":\"dedup\",\"ok\":false,\"error\":\"硬链接创建失败：a.bin 与 a-link.bin 落在不同 inode\"}"
+        }
         try? write(path: root + "/hard/b.bin", data: hardPattern, repeats: 2)
         setMtime(root + "/hard/b.bin", secondsAgo: 10)
         setMtime(root + "/hard/a.bin", secondsAgo: 200)
