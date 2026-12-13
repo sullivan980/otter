@@ -433,15 +433,9 @@ enum FailureText {
         failures.contains { isPermission(splitFailure($0).reason) }
     }
 
-    /// 打开「系统设置 → 隐私与安全性 → 完全磁盘访问权限」。
+    /// 打开「系统设置 → 隐私与安全性 → 完全磁盘访问权限」（与首启引导共用同一常量）。
     static func openFullDiskAccessSettings() {
-        let candidates = [
-            "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles",
-            "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Privacy_AllFiles",
-        ]
-        for raw in candidates {
-            if let url = URL(string: raw), NSWorkspace.shared.open(url) { return }
-        }
+        FullDiskAccessProbe.openSystemSettings()
     }
 
     /// 扫描失败时的一句话标题（人话）；原文留给副标题。
