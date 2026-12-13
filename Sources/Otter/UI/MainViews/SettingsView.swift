@@ -464,6 +464,18 @@ struct SettingsView: View {
     private var aboutGroup: some View {
         let v = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "?"
         return settingsGroup(L("关于", "About")) {
+            HStack(spacing: DS.md) {
+                Text(L("权限引导", "Permission setup")).font(.callout)
+                Spacer(minLength: DS.md)
+                Button(L("重新查看", "Reopen")) {
+                    OnboardingController.shared.show(force: true)
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+            }
+            .frame(minHeight: 26)
+            .padding(.vertical, 4)
+            Rectangle().fill(DS.divider).frame(height: DS.hairline)
             HStack(spacing: DS.sm) {
                 Image(systemName: "checkmark.seal")
                     .font(.system(size: 12))

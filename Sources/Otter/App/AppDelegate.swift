@@ -55,6 +55,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         statusBar = StatusBarController(state: state, hud: hud)
         statusBar.install()
 
+        // 首启权限引导：只在第一次启动出现；引导里会引导用户开通知，
+        // 所以首次启动不静默弹通知授权，避免和引导窗口抢系统弹窗。
+        if !OnboardingController.willShowOnLaunch() {
+            Notifications.shared.requestAuthorization()
+        }
+        OnboardingController.shared.showIfNeeded()
+
         writeBootLogIfRequested()
 
         state.openMainWindow = { [weak self] in self?.showMain(section: nil) }
@@ -69,7 +76,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         consumePendingRouteIfNeeded()
 
         if Prefs.shared.launchAtLogin { LoginItem.setEnabled(true) }
-        Notifications.shared.requestAuthorization()
 
         let env = ProcessInfo.processInfo.environment
         if env["OTTER_SHOW_HUD"] != nil {
