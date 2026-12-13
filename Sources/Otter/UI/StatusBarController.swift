@@ -119,6 +119,7 @@ final class StatusBarController: NSObject {
         menu.addItem(pause)
 
         menu.addItem(.separator())
+        addItem(menu, L("检查更新…", "Check for Updates…"), #selector(checkUpdates), "")
         addItem(menu, L("关于 Otter", "About Otter"), #selector(openAbout), "")
         menu.addItem(.separator())
 
@@ -143,8 +144,40 @@ final class StatusBarController: NSObject {
         refresh(force: true)
     }
 
-    @objc private func openAbout() {
-        let v = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? ""
+    /// 右键菜单「检查更新…」：查一次 update.json，有新版直接给「下载并安装」。
+    @objc private func checkUpdates() {
+        let center = UpdateCenter.shared
+        guard !center.isBusy else { return }
+        center.check { result in
+            switch result {
+            case .upToDate(let current):
+                let alert = NSAlert()
+                alert.messageText = L("已是最新版本", "You're up to date")
+                alert.informativeText = L("当前 v\(current)", "Current version v\(current)")
+                alert.addButton(withTitle: L("好", "OK"))
+                alert.runModal()
+            case .available(let info):
+                let alert = NSAlert()
+                alert.messageText = L("发现新版本 v\(info.version)", "Update available: v\(info.version)")
+                alert.informativeText = info.notes.isEmpty
+                    ? L("当前 v\(center.currentVersion)，可下载并安装。", "Current v\(center.currentVersion).")
+                    : info.notes
+                alert.addButton(withTitle: L("下载并安装", "Download & Install"))
+                alert.addButton(withTitle: L("稍后", "Later"))
+                if alert.runModal() == .alertFirstButtonReturn {
+                    center.install(info)
+                }
+            case .failure(let message):
+                let alert = NSAlert()
+                alert.messageText = L("检查更新失败", "Update check failed")
+                alert.informativeText = message
+                alert.addButton(withTitle: L("好", "OK"))
+                alert.runModal()
+            }
+        }
+    }
+
+    @objc private func openAbout() {        let v = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? ""
         let credits = NSAttributedString(
             string: L("海獭图标：马蒂斯剪纸风格（Otter 原创绘制）\n原生清理引擎\n本地运行 · 无网络请求",
                       "Otter icon: original paper-cut artwork\nNative cleaning engine\nRuns locally · no network requests"),

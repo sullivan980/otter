@@ -9,6 +9,8 @@ struct SettingsView: View {
     @ObservedObject private var battery = BatteryMonitor.shared
     /// 菜单栏样式仓库（内置 7 种 + 紧凑合并；同 id 的 JSON 可覆盖）。
     @ObservedObject private var menuBarStyles = MenuBarStyleStore.shared
+    /// 更新中心：菜单栏与这里共用同一份状态（只在点击时联网）。
+    @ObservedObject private var updater = UpdateCenter.shared
 
     @State private var sampleInterval: Double = Prefs.shared.sampleInterval
     @State private var showCPU: Bool = Prefs.shared.showCPU
@@ -51,6 +53,7 @@ struct SettingsView: View {
                     generalGroup
                     batteryGroup
                     whitelistGroup
+                    updateGroup
                     aboutGroup
                 }
                 .padding(.horizontal, DS.pageInset)
@@ -393,6 +396,69 @@ struct SettingsView: View {
         }
     }
 
+    // MARK: - 更新
+
+    private var updateGroup: some View {
+        settingsGroup(L("更新", "Updates")) {
+            HStack(spacing: DS.sm) {
+                Text(L("当前版本", "Current version"))
+                    .font(.callout)
+                Spacer(minLength: DS.sm)
+                Text("v\(updater.currentVersion)")
+                    .font(.system(size: 12, design: .monospaced))
+                    .foregroundStyle(.secondary)
+            }
+            .frame(height: 26)
+
+            rowSeparator
+
+            HStack(spacing: DS.sm) {
+                Button(updater.phase == .checking ? L("检查中…", "Checking…") : L("检查更新", "Check for Updates")) {
+                    updater.check()
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .disabled(updater.isBusy)
+
+                if case .available(let info) = updater.phase {
+                    Button(L("下载并安装 v\(info.version)", "Install v\(info.version)")) {
+                        updater.install(info)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
+                }
+
+                Spacer(minLength: DS.sm)
+
+                Text(updateStatusText)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(2)
+            }
+            .frame(minHeight: 26)
+            .padding(.vertical, 4)
+        }
+    }
+
+    private var updateStatusText: String {
+        switch updater.phase {
+        case .idle:
+            return L("只在点「检查更新」时联网", "Network only when you check")
+        case .checking:
+            return L("正在检查…", "Checking…")
+        case .upToDate:
+            return L("已是最新", "Up to date")
+        case .available(let info):
+            return info.notes.isEmpty ? L("有新版本 v\(info.version)", "v\(info.version) available") : info.notes
+        case .downloading:
+            return L("正在下载…", "Downloading…")
+        case .installing:
+            return L("正在安装，应用会重启", "Installing, app will restart")
+        case .failed(let message):
+            return message
+        }
+    }
+
     // MARK: - 关于
 
     private var aboutGroup: some View {
@@ -402,7 +468,7 @@ struct SettingsView: View {
                 Image(systemName: "checkmark.seal")
                     .font(.system(size: 12))
                     .foregroundStyle(.secondary)
-                Text("Otter v\(v) · " + L("本地原生运行，无网络请求", "Local native app, zero network"))
+                Text("Otter v\(v) · " + L("本地原生运行，仅检查更新时联网", "Local native app, network only for update checks"))
                     .font(.callout)
                     .foregroundStyle(.secondary)
                 Spacer()

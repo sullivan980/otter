@@ -27,6 +27,30 @@ if cliArgs.contains("--snapshot") || cliArgs.contains("--snapshot-text") {
     }
     exit(0)
 }
+// 更新检查的命令行探针（给验收/CI 用）：只查一次更新源，打印 JSON 后退出。
+if cliArgs.contains("--check-update") {
+    let semaphore = DispatchSemaphore(value: 0)
+    var payload: [String: Any] = ["ok": false, "status": "timeout"]
+    UpdateService.check(feedURLString: Prefs.shared.updateFeedURL, completionQueue: nil) { result in
+        switch result {
+        case .upToDate(let current):
+            payload = ["ok": true, "status": "upToDate", "current": current]
+        case .available(let info):
+            payload = ["ok": true, "status": "available", "version": info.version,
+                       "dmg": info.dmgURL?.absoluteString ?? "", "page": info.pageURL?.absoluteString ?? ""]
+        case .failure(let message):
+            payload = ["ok": false, "status": "failure", "error": message]
+        }
+        semaphore.signal()
+    }
+    _ = semaphore.wait(timeout: .now() + 20)
+    if let data = try? JSONSerialization.data(withJSONObject: payload, options: [.sortedKeys]),
+       let text = String(data: data, encoding: .utf8) {
+        print(text)
+    }
+    exit(0)
+}
+
 if let idx = cliArgs.firstIndex(of: "--open"), idx + 1 < cliArgs.count {
     if let url = URL(string: "otter://\(cliArgs[idx + 1])") {
         NSWorkspace.shared.open(url)

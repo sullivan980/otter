@@ -57,6 +57,7 @@ private func importLaunchEnvironmentArguments() {
 // - action：合成告警验证上下文字段、通知动作与带参深链（不真发通知、不执行处置）；
 // - dedup：/tmp fixture 验证重复大文件三级漏斗（S1 大小 / S2 首尾指纹 / S3 全量）；
 // - dedup-scan：对 OTTER_DEDUP_PATH（默认 home）做一次真实按需扫描，输出实测数字（只读）；
+// - update：版本比较 / update.json 解析 / 远端版本判定 / 下载白名单（fixture 只写 /tmp）；
 // - daily：合成日报素材 + 哨兵日志 + 表情态离屏渲染（fixture 只写 /tmp）；
 // - daily-notify：只发一条示例日报通知给截图用，不写偏好。
 
@@ -118,6 +119,8 @@ func runSelfTest(mode: String) {
         let path = env["OTTER_DEDUP_PATH"] ?? NSHomeDirectory()
         let maxSeconds = Double(env["OTTER_DEDUP_MAX_SECONDS"] ?? "") ?? 300
         emitSelfTestRawJSON(DedupScanner.measureJSON(path: path, maxSeconds: maxSeconds))
+    case "update":
+        runSelfTestUpdate()
     case "daily":
         runSelfTestDaily()
     case "daily-notify":
