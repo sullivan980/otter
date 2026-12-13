@@ -55,11 +55,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         statusBar = StatusBarController(state: state, hud: hud)
         statusBar.install()
 
-        // 首启权限引导：只在第一次启动出现；引导里会引导用户开通知，
-        // 所以首次启动不静默弹通知授权，避免和引导窗口抢系统弹窗。
-        if !OnboardingController.willShowOnLaunch() {
-            Notifications.shared.requestAuthorization()
-        }
+        // 首启权限引导：按安装指纹只对新装/重装出现；通知授权只在引导或设置页发起。
         OnboardingController.shared.showIfNeeded()
 
         writeBootLogIfRequested()

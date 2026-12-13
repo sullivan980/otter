@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 
 // MARK: - 完全磁盘访问能力探测（只读）
@@ -16,6 +17,18 @@ enum FullDiskAccessStatus {
 }
 
 enum FullDiskAccessProbe {
+    /// 打开「完全磁盘访问」设置的共用深链：新设置面板首选，旧路径回退。
+    static let settingsURLs = [
+        "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Privacy_AllFiles",
+        "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles",
+    ]
+
+    static func openSystemSettings() {
+        for raw in settingsURLs {
+            if let url = URL(string: raw), NSWorkspace.shared.open(url) { return }
+        }
+    }
+
     /// 已知受 TCC「App 数据」保护的只读样本；按优先级尝试。
     private static let sampleFiles = [
         "Library/Application Support/com.apple.TCC/TCC.db",

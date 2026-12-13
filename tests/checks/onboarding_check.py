@@ -50,8 +50,8 @@ def main():
        'mode 必须为 "onboarding"（实际：%r）' % (obj.get("mode"),))
     ok(obj.get("ok") is True, "自测整体 ok=true（failures=%r）" % (obj.get("failures"),))
     ok(obj.get("failures") == [], "无失败断言（实际：%r）" % (obj.get("failures"),))
-    ok(isinstance(checks, dict) and len(checks) >= 18,
-       "断言条目 >= 18（实际：%d）" % (len(checks) if isinstance(checks, dict) else -1))
+    ok(isinstance(checks, dict) and len(checks) >= 30,
+       "断言条目 >= 30（实际：%d）" % (len(checks) if isinstance(checks, dict) else -1))
     ok(all(value is True for value in checks.values()),
        "所有子断言为 true（失败：%r）" % ([k for k, v in checks.items() if v is not True],))
 
@@ -59,15 +59,19 @@ def main():
         "fdaGranted", "fdaDeniedNotRequested", "fdaDeniedRequestedRestart",
         "fdaUnknownTreatedOff", "notificationAuthorized", "notificationDenied",
         "loginEnabled", "loginNotRegistered", "statusTextGranted", "statusTextRestart",
-        "deepLinkPrimary", "deepLinkFallback", "copyComplete",
-        "gateFreshShows", "gateAfterSkipHidden", "gateEnvSkipHidden",
-        "gateResetShows", "newSessionShows",
+        "deepLinkPrimary", "deepLinkFallback", "deepLinkShared", "copyComplete",
+        "forbiddenWords", "gateFreshShows", "gateFreshCompletedHidden",
+        "gateFreshLegacyHidden", "gateUpgradeHidden", "gateReinstallShows",
+        "gateSameInstallDoneHidden", "gateSameInstallNotDoneShows", "gateEnvSkipHidden",
+        "autoCompleteBoth", "autoCompleteNeedsBothFdaOnly", "autoCompleteNeedsBothNotifOnly",
+        "notificationsGrantedMapping", "stampRoundTrip", "markCompleted", "resetClears",
     ]
     missing = [key for key in required if key not in checks]
     ok(not missing, "关键断言齐全（缺：%r）" % (missing,))
 
     ok(obj.get("completed_key") == "otterOnboardingPermissionsDone",
        "完成标记 key 固定（实际：%r）" % (obj.get("completed_key"),))
+    ok(obj.get("step_count") == 5, "引导为 5 步（实际：%r）" % (obj.get("step_count"),))
     ok(obj.get("fda_primary_url")
        == "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Privacy_AllFiles",
        "FDA 深链主候选正确（实际：%r）" % (obj.get("fda_primary_url"),))

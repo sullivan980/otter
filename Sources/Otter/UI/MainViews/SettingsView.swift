@@ -1,5 +1,6 @@
 import SwiftUI
 import AppKit
+import Combine
 
 /// 极简设置页：分组卡片 + 统一行高 + 右侧控件，深浅色自动适配。
 struct SettingsView: View {
@@ -37,6 +38,8 @@ struct SettingsView: View {
     @State private var alertDuration: Double = Prefs.shared.alertDuration
 
     @State private var launchAtLogin: Bool = LoginItem.isEnabled
+    /// 权限卡：打开设置页时读一次状态（不轮询）。
+    @StateObject private var permissionStatus = PermissionStatusModel()
     @State private var notificationsEnabled: Bool = Prefs.shared.notificationsEnabled
     @State private var language: String = Prefs.shared.language
 
@@ -51,6 +54,7 @@ struct SettingsView: View {
                     sentinelGroup
                     alertsGroup
                     generalGroup
+                    permissionGroup
                     batteryGroup
                     whitelistGroup
                     updateGroup
@@ -60,7 +64,14 @@ struct SettingsView: View {
                 .padding(.bottom, DS.xl)
             }
         }
-        .onAppear { battery.refresh() }
+        .onAppear {
+            battery.refresh()
+            permissionStatus.refresh()
+        }
+        // 从系统设置切回时刷新权限卡（事件驱动，不轮询）。
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            permissionStatus.refresh()
+        }
     }
 
     // MARK: - 电池（按需读取一次，无电池则整组隐藏）
@@ -459,13 +470,58 @@ struct SettingsView: View {
         }
     }
 
-    // MARK: - 关于
+    // MARK: - 权限（与首启引导共用同一套检测与深链）
 
-    private var aboutGroup: some View {
-        let v = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "?"
-        return settingsGroup(L("关于", "About")) {
+    private var permissionGroup: some View {
+        let fdaState: OnboardingPermissionState = permissionStatus.fda == .granted ? .granted : .notGranted
+        let notificationState = OnboardingLogic.notificationState(permissionStatus.notification)
+        let loginState = OnboardingLogic.loginState(permissionStatus.login)
+
+        return settingsGroup(L("权限", "Permissions")) {
+            permissionRow(
+                title: L("完全磁盘访问", "Full Disk Access"),
+                status: OnboardingLogic.statusText(fdaState),
+                granted: fdaState == .granted,
+                actionTitle: L("打开系统设置", "Open System Settings")
+            ) {
+                FailureText.openFullDiskAccessSettings()
+            }
+            rowSeparator
+            permissionRow(
+                title: L("系统通知", "Notifications"),
+                status: OnboardingLogic.statusText(notificationState),
+                granted: notificationState == .granted,
+                actionTitle: permissionStatus.notification == .notDetermined
+                    ? L("开启通知", "Enable Notifications")
+                    : L("打开通知设置", "Open Notification Settings")
+            ) {
+                if permissionStatus.notification == .notDetermined {
+                    Notifications.shared.requestAuthorization { _ in
+                        permissionStatus.refresh()
+                    }
+                } else {
+                    Notifications.shared.openSystemSettings()
+                }
+            }
+            rowSeparator
+            permissionRow(
+                title: L("开机自启", "Launch at Login"),
+                status: OnboardingLogic.statusText(loginState),
+                granted: loginState == .granted,
+                actionTitle: permissionStatus.login == .requiresApproval
+                    ? L("去允许", "Allow")
+                    : (loginState == .granted ? L("关闭", "Turn Off") : L("开启", "Turn On"))
+            ) {
+                if permissionStatus.login == .requiresApproval {
+                    LoginItem.openSystemSettings()
+                } else {
+                    _ = LoginItem.setEnabled(!LoginItem.isEnabled, informUser: true)
+                }
+                permissionStatus.refresh()
+            }
+            rowSeparator
             HStack(spacing: DS.md) {
-                Text(L("权限引导", "Permission setup")).font(.callout)
+                Text(L("重新查看权限引导", "Reopen permission setup")).font(.callout)
                 Spacer(minLength: DS.md)
                 Button(L("重新查看", "Reopen")) {
                     OnboardingController.shared.show(force: true)
@@ -475,7 +531,33 @@ struct SettingsView: View {
             }
             .frame(minHeight: 26)
             .padding(.vertical, 4)
-            Rectangle().fill(DS.divider).frame(height: DS.hairline)
+        }
+    }
+
+    private func permissionRow(title: String,
+                               status: String,
+                               granted: Bool,
+                               actionTitle: String,
+                               action: @escaping () -> Void) -> some View {
+        HStack(spacing: DS.md) {
+            Text(title).font(.callout)
+            Spacer(minLength: DS.md)
+            Text(status)
+                .font(.caption)
+                .foregroundStyle(granted ? Color(nsColor: .systemGreen) : Color.secondary)
+            Button(actionTitle, action: action)
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+        }
+        .frame(minHeight: 26)
+        .padding(.vertical, 4)
+    }
+
+    // MARK: - 关于
+
+    private var aboutGroup: some View {
+        let v = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "?"
+        return settingsGroup(L("关于", "About")) {
             HStack(spacing: DS.sm) {
                 Image(systemName: "checkmark.seal")
                     .font(.system(size: 12))
