@@ -1,0 +1,6 @@
+{
+  "version": "0.32.7",
+  "dmg": "https://raw.githubusercontent.com/sullivan980/otter/master/dist/Otter-0.32.7.dmg",
+  "page": "https://github.com/sullivan980/otter/releases",
+  "notes": "进程 CPU 基线提醒每 30 分钟最多一次，低于 30% 只记录。修复磁盘页在小窗口中标题和底部按钮被裁切的问题。"
+}
