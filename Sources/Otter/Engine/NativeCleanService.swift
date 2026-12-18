@@ -33,7 +33,7 @@ final class NativeCleanService: CleanServicing {
     var evidenceEnabled = true
 
     init() {
-        evidenceEnabled = ProcessInfo.processInfo.environment["OTTER_CLEAN_EVIDENCE"] != "off"
+        evidenceEnabled = testOption("OTTER_CLEAN_EVIDENCE") != "off"
     }
 
     private var homeDirectory: String { Self.testHome ?? NSHomeDirectory() }
@@ -41,6 +41,7 @@ final class NativeCleanService: CleanServicing {
     private let lock = NSLock()
     private var cancelled = false
     private var running = false
+    private var aiFiles = AITemporaryFiles()
 
     private struct Spec {
         let id: String
@@ -155,6 +156,8 @@ final class NativeCleanService: CleanServicing {
                 buckets.append(bucket)
             }
 
+            self.deliver { onLine(L("扫描 AI 临时文件…", "Scanning AI temporary files…")) }
+            let aiCategory = self.aiFiles.scan(testHome: Self.testHome, now: now, cancelled: self.isCancelled)
             prepGroup.wait()
 
             // 第二遍：内存里算证据（每项 O(1) 字符串/指数运算），再按安全度排序。
@@ -194,6 +197,7 @@ final class NativeCleanService: CleanServicing {
                 categories.append(CleanCategory(id: bucket.spec.id, title: bucket.spec.title,
                                                 bytes: total, items: items))
             }
+            categories.insert(aiCategory, at: 0)
             self.end()
             let raw = categories.map { "➤ \($0.title) \($0.bytes)" }.joined(separator: "\n")
             let plan = CleanPlan(categories: categories,
@@ -250,7 +254,7 @@ final class NativeCleanService: CleanServicing {
     /// 磁盘趋势文件：fixture 显式注入 > 验收环境变量 > 默认位置。
     private var trendFileURL: URL? {
         if let url = Self.testTrendFileURL { return url }
-        if let raw = ProcessInfo.processInfo.environment["OTTER_TREND_PATH"], !raw.isEmpty {
+        if let raw = testOption("OTTER_TREND_PATH"), !raw.isEmpty {
             return URL(fileURLWithPath: raw)
         }
         return DiskTrendStore.defaultFileURL()
@@ -265,7 +269,9 @@ final class NativeCleanService: CleanServicing {
     func run(selected: Set<String>, onProgress: @escaping (CleanProgress) -> Void, completion: @escaping (Result<CleanResult, Error>) -> Void) {
         guard begin() else { deliver { completion(.failure(CleanServiceError.busy)) }; return }
         cancelled = false
+        let aiPrefix = AITemporaryFiles.id + "|"
         let paths = selected.compactMap { key -> String? in
+            guard !key.hasPrefix(aiPrefix) else { return nil }
             guard let idx = key.firstIndex(of: "|") else { return nil }
             return String(key[key.index(after: idx)...])
         }
@@ -288,6 +294,21 @@ final class NativeCleanService: CleanServicing {
             let normalPaths = targets.filter { !systemPaths.contains($0) }
 
             var trashed: Int64 = 0
+            for key in selected where key.hasPrefix(aiPrefix) {
+                if self.isCancelled() { break }
+                let path = String(key.dropFirst(aiPrefix.count))
+                guard self.aiFiles.canTrash(path) else {
+                    errors.append(L("文件已变化或受保护，已跳过 \(path)", "Changed or protected, skipped \(path)"))
+                    continue
+                }
+                let move = FileTrash.moveToTrash([path])
+                removed += move.moved
+                trashed += move.bytes
+                errors.append(contentsOf: move.errors)
+            }
+            if removed > 0 {
+                lines.append(L("AI 临时文件已移入废纸篓 \(removed) 项", "Moved \(removed) AI temporary files to Trash"))
+            }
             if !normalPaths.isEmpty && !self.isCancelled() {
                 // 普通项移入系统废纸篓（Finder 可恢复）；系统缓存仍走提权直删（见下）。
                 let move = FileTrash.moveToTrash(normalPaths)

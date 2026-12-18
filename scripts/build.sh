@@ -23,9 +23,14 @@ rm -rf "$STAGE"
 mkdir -p "$STAGE/Contents/MacOS" "$STAGE/Contents/Resources"
 
 SRC=$(find "$ROOT/Sources" -name "*.swift" | sort)
+case "${1:-}" in
+  --release) FLAGS=(-whole-module-optimization -Xlinker -dead_strip) ;;
+  '') FLAGS=(-D OTTER_TESTING); SRC="$SRC $(find "$ROOT/tests/Swift" -name '*.swift' | sort)" ;;
+  *) echo 'Usage: build.sh [--release]' >&2; exit 2 ;;
+esac
 # shellcheck disable=SC2086
 TARGET="${OTTER_TARGET:-$(uname -m)-apple-macos13.0}"
-swiftc -O -sdk "$SDK" -target "$TARGET" -module-cache-path "$CACHE" \
+swiftc -O "${FLAGS[@]}" -sdk "$SDK" -target "$TARGET" -module-cache-path "$CACHE" \
   -framework AppKit -framework SwiftUI -framework ServiceManagement -framework UserNotifications \
   -framework IOKit \
   $SRC -o "$STAGE/Contents/MacOS/Otter"

@@ -87,7 +87,7 @@ final class SentinelLogStore {
     }
 
     static func defaultFileURL() -> URL {
-        if let raw = ProcessInfo.processInfo.environment["OTTER_SENTINEL_LOG_PATH"], !raw.isEmpty {
+        if let raw = testOption("OTTER_SENTINEL_LOG_PATH"), !raw.isEmpty {
             return URL(fileURLWithPath: raw)
         }
         let fm = FileManager.default

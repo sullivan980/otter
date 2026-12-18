@@ -191,7 +191,7 @@ enum AlertContextBuilder {
         if let cached = cachedAnalysis, let at = cachedAt, now.timeIntervalSince(at) < 300 {
             return cached
         }
-        let url = ProcessInfo.processInfo.environment["OTTER_TREND_PATH"]
+        let url = testOption("OTTER_TREND_PATH")
             .flatMap { $0.isEmpty ? nil : URL(fileURLWithPath: $0) }
             ?? DiskTrendStore.defaultFileURL()
         let analysis = DiskTrendStore(fileURL: url).analyze(now: now)

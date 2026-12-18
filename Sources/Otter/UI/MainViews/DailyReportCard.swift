@@ -50,7 +50,7 @@ struct DailyReportCard: View {
         .onAppear {
             reload()
             // 截图/验收钩子：直接打开历史 popover。
-            if ProcessInfo.processInfo.environment["OTTER_DAILY_HISTORY"] == "1" {
+            if testOption("OTTER_DAILY_HISTORY") == "1" {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { showHistory = true }
             }
         }

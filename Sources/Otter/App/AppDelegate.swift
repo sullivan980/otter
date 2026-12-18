@@ -32,6 +32,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         bootstrapServices()
 
+        #if OTTER_TESTING
         // 验收自测入口：OTTER_SELFTEST=metrics|clean|menubar|disk-fixture|disk-scan|uninstall|uninstall-fixture|orphans-fixture|alerts 跑一次并退出（只读 / fixture / 纯逻辑）。
         if let mode = ProcessInfo.processInfo.environment["OTTER_SELFTEST"] {
             runSelfTest(mode: mode)
@@ -42,15 +43,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             NSApp.appearance = NSAppearance(named: forced.lowercased() == "dark" ? .darkAqua : .aqua)
         }
 
+        #endif
         state = AppState()
         state.sampler = RealMetricsSampler()
         state.start()
 
+        #if OTTER_TESTING
         // 截图/验收钩子：启动后直接进入「暂停采集」态，便于抓菜单栏睡觉表情。
         if ProcessInfo.processInfo.environment["OTTER_START_PAUSED"] == "1" {
             state.setPaused(true)
         }
 
+        #endif
         hud = HUDWindowController(state: state)
         statusBar = StatusBarController(state: state, hud: hud)
         statusBar.install()
@@ -58,7 +62,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // 首启权限引导：按安装指纹只对新装/重装出现；通知授权只在引导或设置页发起。
         OnboardingController.shared.showIfNeeded()
 
+        #if OTTER_TESTING
         writeBootLogIfRequested()
+        #endif
 
         state.openMainWindow = { [weak self] in self?.showMain(section: nil) }
         state.openMainSection = { [weak self] sec in self?.showMain(section: sec) }
@@ -73,6 +79,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         if Prefs.shared.launchAtLogin { LoginItem.setEnabled(true) }
 
+        #if OTTER_TESTING
         let env = ProcessInfo.processInfo.environment
         if env["OTTER_SHOW_HUD"] != nil {
             // 截图/验收钩子：OTTER_HUD_FOCUS=<pid> 直接打开「聚焦进程」态。
@@ -97,6 +104,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 self?.showMain(section: env["OTTER_MAIN_SECTION"])
             }
         }
+        #endif
     }
 
     /// NF-06 打点：启动到菜单栏装配完成的耗时（ms）。仅 OTTER_BOOT_LOG 设置时写文件。

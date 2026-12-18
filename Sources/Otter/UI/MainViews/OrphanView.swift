@@ -189,6 +189,7 @@ final class OrphanViewModel: ObservableObject {
         }
     }
 
+    #if OTTER_TESTING
     // MARK: 验收 fixture（只显式设置环境变量时生效）
     //
     // OTTER_ORPHANS_FIXTURE=1500 时注入 1500 条合成结果（低置信 1300），
@@ -246,8 +247,10 @@ final class OrphanViewModel: ObservableObject {
         selectedIds = Self.defaultSelection(fixture)
     }
 
+    #endif
     /// 验收钩子：首行进入渲染时打一条统一日志（仅 OTTER_UI_TIMING=1）。
     func noteFirstRowRendered() {
+        #if OTTER_TESTING
         guard ProcessInfo.processInfo.environment["OTTER_UI_TIMING"] == "1",
               !firstRowLogged, let started = fixtureLoadedAt else { return }
         firstRowLogged = true
@@ -256,6 +259,7 @@ final class OrphanViewModel: ObservableObject {
         let line = String(format: "first_row_ms=%.1f\n", ms)
         try? line.write(toFile: "/tmp/otter-ui-timing.log", atomically: true, encoding: .utf8)
         NSLog("OTTER_UITIME first_row_ms=%.1f", ms)
+        #endif
     }
 
     // MARK: 勾选
@@ -441,6 +445,7 @@ struct OrphanPane: View {
             if showsBottomBar { bottomBar }
         }
         .onAppear {
+            #if OTTER_TESTING
             let env = ProcessInfo.processInfo.environment
             if let raw = env["OTTER_ORPHANS_FIXTURE"], let total = Int(raw), total > 0 {
                 model.loadAcceptanceFixture(total: total)
@@ -458,6 +463,7 @@ struct OrphanPane: View {
                 // 验收钩子：打开确认弹窗，仍由人/脚本点确认后才真的移入废纸篓。
                 DispatchQueue.main.async { ui.confirmTrash = true }
             }
+            #endif
             model.autoScanIfNeeded()
         }
         .alert(L("确认移入废纸篓？", "Move to Trash?"), isPresented: $ui.confirmTrash) {

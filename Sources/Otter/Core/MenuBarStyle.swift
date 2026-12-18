@@ -63,7 +63,7 @@ final class MenuBarStyleStore: ObservableObject {
 
     /// 截图/验收钩子：OTTER_MENUBAR_STYLE=<id> 时按该样式渲染菜单栏，不改用户偏好。
     var effectiveStyle: MenuBarStyle {
-        if let id = ProcessInfo.processInfo.environment["OTTER_MENUBAR_STYLE"],
+        if let id = testOption("OTTER_MENUBAR_STYLE"),
            let forced = styles.first(where: { $0.id == id }) {
             return forced
         }

@@ -72,7 +72,7 @@ final class HUDWindowController {
         BatteryMonitor.shared.refresh()
         // 截图/验收钩子：OTTER_HUD_SCREEN=main 时把面板固定到主显示器，
         // 避免多显示器（菜单栏在副屏）时面板出现在副屏导致截图取不到。
-        let forceMain = ProcessInfo.processInfo.environment["OTTER_HUD_SCREEN"] == "main"
+        let forceMain = testOption("OTTER_HUD_SCREEN") == "main"
         let anchorScreen = forceMain ? NSScreen.screens.first : (button?.window?.screen ?? NSScreen.main)
         guard let screen = anchorScreen ?? NSScreen.main ?? NSScreen.screens.first else { return }
         let p = ensurePanel()

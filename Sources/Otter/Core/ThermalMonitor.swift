@@ -20,12 +20,16 @@ final class ThermalMonitor: ObservableObject {
     /// 截图/验收钩子：OTTER_THERMAL_FAKE=fair|serious|critical 时用假值展示分级样式
     /// （正常使用不设置该环境变量，永远走系统真实值）。
     private var forcedState: ProcessInfo.ThermalState? {
+        #if OTTER_TESTING
         switch ProcessInfo.processInfo.environment["OTTER_THERMAL_FAKE"]?.lowercased() {
         case "fair": return .fair
         case "serious": return .serious
         case "critical": return .critical
         default: return nil
         }
+        #else
+        return nil
+        #endif
     }
 
     /// HUD 出现时调用（幂等）：先读一次当前值，再订阅变化通知。

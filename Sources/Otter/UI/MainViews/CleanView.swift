@@ -64,10 +64,10 @@ final class CleanViewModel: ObservableObject {
     /// 正常使用不自动扫描，首屏保持「未扫描」引导文案，避免误导。
     func autoScanIfRequested() {
         guard !didAutoScan,
-              ProcessInfo.processInfo.environment["OTTER_AUTO_SCAN"] == "clean",
+              testOption("OTTER_AUTO_SCAN") == "clean",
               serviceReady, phase == .idle else { return }
         didAutoScan = true
-        if ProcessInfo.processInfo.environment["OTTER_CLEAN_PRESELECT"] == "high" {
+        if testOption("OTTER_CLEAN_PRESELECT") == "high" {
             pendingSafetyPreview = true
         }
         scan()
@@ -236,6 +236,11 @@ final class CleanViewModel: ObservableObject {
     func toggle(_ category: CleanCategory, _ item: CleanItem) {
         let k = key(category, item)
         if selected.contains(k) { selected.remove(k) } else { selected.insert(k) }
+    }
+
+    func selectOnly(_ category: CleanCategory) {
+        selected = Set(category.items.map { key(category, $0) })
+        expanded.insert(category.id)
     }
 
     func isCategoryAllSelected(_ category: CleanCategory) -> Bool {
@@ -466,7 +471,7 @@ struct CleanView: View {
         // 截图/验收钩子：扫描完成后自动弹出确认框，便于抓「证据摘要」这一帧。
         .onReceive(model.$phase) { phase in
             if phase == .previewed,
-               ProcessInfo.processInfo.environment["OTTER_CLEAN_SHOW_CONFIRM"] == "1" {
+               testOption("OTTER_CLEAN_SHOW_CONFIRM") == "1" {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { ui.confirmRun = true }
             }
         }
@@ -731,6 +736,20 @@ struct CleanView: View {
             .contentShape(Rectangle())
             .onTapGesture { if !category.items.isEmpty { model.toggleExpanded(category) } }
 
+            if category.id == AITemporaryFiles.id {
+                HStack {
+                    Text(L("包含 WorkBuddy、DSH、Cursor 等工具卸载后留下的文件。仅列出至少 7 天未修改的临时脚本和工具输出，请确认任务已结束。",
+                           "Includes files left after uninstalling WorkBuddy, DSH, Cursor and other tools. Only scripts and tool outputs unchanged for at least 7 days are listed. Check that tasks have finished."))
+                        .font(.caption).foregroundStyle(.secondary)
+                    Spacer()
+                    if !category.items.isEmpty {
+                        Button(L("只选此类", "Select Only")) { model.selectOnly(category) }
+                            .controlSize(.small)
+                    }
+                }
+                .padding(.horizontal, DS.md)
+                .padding(.bottom, DS.sm)
+            }
             if expanded && !category.items.isEmpty {
                 Rectangle().fill(DS.divider).frame(height: DS.hairline)
                 VStack(spacing: 0) {
@@ -770,6 +789,7 @@ struct CleanView: View {
                                     .font(.caption2)
                                     .foregroundStyle(.secondary)
                                     .lineLimit(2)
+                                    .help(item.id)
                                     .fixedSize(horizontal: false, vertical: true)
                             }
                         }

@@ -41,8 +41,10 @@ final class UninstallService: UninstallServicing {
     /// 自测/验收用：把 home / 应用目录指向 fixture，避免触碰真实系统。
     static var testHome: String?
     static var testAppDirectories: [String]?
+    #if OTTER_TESTING
     /// 自测用：移入废纸篓成功后立刻从废纸篓移除（只允许用于 /tmp fixture，避免给主人的废纸篓留垃圾）。
     static var testRemoveAfterTrash = false
+    #endif
 
     private let fileManager = FileManager.default
     private let ioQueue = DispatchQueue(label: "com.ottermac.uninstall.io", qos: .userInitiated)
@@ -104,9 +106,11 @@ final class UninstallService: UninstallServicing {
                 do {
                     var resultingURL: NSURL?
                     try self.fileManager.trashItem(at: url, resultingItemURL: &resultingURL)
+                    #if OTTER_TESTING
                     if Self.testRemoveAfterTrash, let trashURL = resultingURL {
                         try? self.fileManager.removeItem(at: trashURL as URL)
                     }
+                    #endif
                     trashed += 1
                 } catch {
                     failures.append("\(item.path)：\(error.localizedDescription)")

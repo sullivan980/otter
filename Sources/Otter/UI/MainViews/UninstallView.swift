@@ -109,7 +109,7 @@ final class UninstallViewModel: ObservableObject {
     /// 正常使用不自动扫描，首屏保持「未扫描」引导。
     func autoScanIfRequested() {
         guard !didAutoScan,
-              ProcessInfo.processInfo.environment["OTTER_AUTO_SCAN"] == "uninstall" else { return }
+              testOption("OTTER_AUTO_SCAN") == "uninstall" else { return }
         didAutoScan = true
         if hasLoadedApps {
             if let first = filteredApps.first { select(first) }
@@ -666,9 +666,8 @@ struct UninstallView: View {
         .onAppear {
             // 截图/验收钩子：OTTER_UNINSTALL_TAB=orphans 直接进「疑似残留」子页；
             // OTTER_AUTO_SCAN=orphans 时自动扫描一次（只在显式设置时生效）。
-            let env = ProcessInfo.processInfo.environment
-            if env["OTTER_UNINSTALL_TAB"] == "orphans" { ui.tab = .orphans }
-            if ui.tab == .orphans, env["OTTER_AUTO_SCAN"] == "orphans",
+            if testOption("OTTER_UNINSTALL_TAB") == "orphans" { ui.tab = .orphans }
+            if ui.tab == .orphans, testOption("OTTER_AUTO_SCAN") == "orphans",
                !orphans.hasScanned, !orphans.isScanning {
                 orphans.scanOrphans()
             }

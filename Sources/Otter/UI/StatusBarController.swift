@@ -204,7 +204,7 @@ final class StatusBarController: NSObject {
         let m = state.metrics
         let preset = MenuBarPreset.current()
         let showIcon = Prefs.shared.menuBarShowIcon
-            || ProcessInfo.processInfo.environment["OTTER_MENUBAR_ICON"] == "1"
+            || testOption("OTTER_MENUBAR_ICON") == "1"
         let appearance = NSApp.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) ?? .aqua
         let signature = [
             preset.rawValue,

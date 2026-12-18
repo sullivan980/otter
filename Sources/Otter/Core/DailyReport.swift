@@ -377,7 +377,7 @@ final class DailyReportStore {
     }
 
     static func defaultFileURL() -> URL {
-        if let raw = ProcessInfo.processInfo.environment["OTTER_DAILY_REPORT_PATH"], !raw.isEmpty {
+        if let raw = testOption("OTTER_DAILY_REPORT_PATH"), !raw.isEmpty {
             return URL(fileURLWithPath: raw)
         }
         let fm = FileManager.default

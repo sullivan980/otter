@@ -192,7 +192,7 @@ final class AdaptiveSampling {
                                     step: step,
                                     floor: cpuFloor)
         SamplingCounters.shared.noteInterval(interval: interval, metric: dominantName)
-        if ProcessInfo.processInfo.environment["OTTER_SAMPLING_DEBUG"] != nil {
+        if testOption("OTTER_SAMPLING_DEBUG") != nil {
             let line = String(format: "sampling t=%.2f cpu=%.2f mean=%.2f sigma=%.2f novelty=%.2f step=%d interval=%.2f metric=%@\n",
                               ProcessInfo.processInfo.systemUptime, m.cpuPercent, cpu.mean,
                               cpu.sigma, cpu.novelty, step ? 1 : 0, interval, dominantName)

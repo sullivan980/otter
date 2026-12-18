@@ -12,7 +12,8 @@
 
 ```bash
 cd otter2
-./scripts/build.sh          # swiftc → build/Otter.app（ad-hoc 签名，原子替换）
+./scripts/build.sh          # 开发构建，包含 tests/Swift 自测入口
+./scripts/build.sh --release # 正式构建，排除自测入口和模拟数据
 open build/Otter.app
 
 ./scripts/make_dmg.sh       # 组装 Otter-<版本>.dmg（Applications 软链）

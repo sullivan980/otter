@@ -178,6 +178,26 @@ func runSelfTestEvidence() {
     let fixture = EvidenceFixtureBuilder()
     _ = fixture.makeEntries()
 
+    let oldAI = ["tmp/dsh-subprocess-123456/test.py", "tmp/cursor-task.sh",
+                 "tmp/dsh-spill-ABC123/session-test/abc-glob-results.txt", ".cursor/tmp/work.js",
+                 "Library/Containers/com.tencent.workbuddy.mac.WechatShare/Data/tmp/run.sh",
+                 "Library/Application Support/WorkBuddy/temp/test.py", ".workbuddy/tmp/job.js",
+                 "tmp/WorkBuddy_agent.sh", "tmp/claude-agent-123/task.ts", ".codex/tmp/check.py",
+                 ".local/share/opencode/tool-output/tool_123", "tmp/gemini-test.py",
+                 "Library/Application Support/Antigravity/tmp/check.sh",
+                 ".cursor/projects/example/agent-tools/5c710411-58c5-4439-a982-33287badd22f.txt"]
+    for path in oldAI + ["tmp/user.py", "tmp/cursor-project/build.sh", ".dsh/sessions/task.py",
+                         "tmp/workbuddyclone-test.py", "tmp/workbuddy-project/build.sh", ".workbuddy/skills/job.py",
+                         "Library/Containers/com.tencent.workbuddyclone/Data/tmp/run.sh",
+                         ".local/share/opencode/tool-output/tool_notes.md", ".gemini/antigravity/scratch/main.py",
+                         ".cursor/tmp/model.gguf", ".cursor/projects/example/agent-tools/notes.txt"] {
+        fixture.file(fixture.home + "/" + path, bytes: 1024, modifiedDaysAgo: 10)
+    }
+    fixture.file(fixture.home + "/tmp/dsh-recent.sh", bytes: 512, modifiedDaysAgo: 1)
+    let ordinary = fixture.home + "/tmp/user.py"
+    try? FileManager.default.createSymbolicLink(atPath: fixture.home + "/tmp/dsh-link.py", withDestinationPath: ordinary)
+    try? FileManager.default.linkItem(atPath: ordinary, toPath: fixture.home + "/tmp/cursor-link.py")
+
     NativeCleanService.testHome = fixture.home
     NativeCleanService.testTrendFileURL = fixture.trendURL
     UninstallService.testHome = fixture.home
@@ -292,13 +312,24 @@ func runSelfTestEvidence() {
     let allItems = plan.allItems
     let evidenceComplete = allItems.allSatisfy { !$0.evidence.isEmpty }
     let categoriesPresent = cacheCategory != nil && xcodeCategory != nil && logCategory != nil
-    let ok = orphanOK && installedOK && systemishOK && derivedOK && logOK && reverseNameOK
+    let home = URL(fileURLWithPath: fixture.home).resolvingSymlinksInPath().path
+    let expectedAI = Set(oldAI.map { home + "/" + $0 })
+    var ai = AITemporaryFiles()
+    _ = ai.scan(testHome: fixture.home, now: Date(), cancelled: { false })
+    let changed = home + "/" + oldAI[0]
+    let eligible = ai.canTrash(changed)
+    try? FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: changed)
+    let aiOK = Set(category(AITemporaryFiles.id)?.items.map(\.id) ?? []) == expectedAI
+        && !defaultSelection.contains { $0.hasPrefix("ai_temp|") }
+        && eligible && !ai.canTrash(changed) && !ai.canTrash(ordinary)
+    let ok = aiOK && orphanOK && installedOK && systemishOK && derivedOK && logOK && reverseNameOK
         && orderOK && lowDefaultUnchecked && highMediumDefaultChecked
         && coldPositive && evidenceComplete && categoriesPresent && durationOK
         && baselinePlan != nil
 
     emitSelfTestJSON([
         "mode": "evidence",
+        "aiTemporaryFiles": aiOK,
         "ok": ok,
         "items": cacheItems.filter { expectedSafety.contains($0.label) || $0.label == "Google" }
             .map { evidenceJSONItem($0, category: "user_caches", installedMarker: nil) }

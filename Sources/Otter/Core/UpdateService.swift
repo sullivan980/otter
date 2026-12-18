@@ -41,7 +41,9 @@ enum UpdateService {
     }
 
     static var currentVersion: String {
+        #if OTTER_TESTING
         if let v = ProcessInfo.processInfo.environment["OTTER_UPDATE_CURRENT"], !v.isEmpty { return v }
+        #endif
         return Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.0.0"
     }
 
@@ -58,20 +60,19 @@ enum UpdateService {
         }
 
         let trimmed = feedURLString.trimmingCharacters(in: .whitespacesAndNewlines)
-        let fixtureAllowed = ProcessInfo.processInfo.environment["OTTER_UPDATE_FIXTURE"] != nil
-        guard !trimmed.isEmpty, let url = URL(string: trimmed), let scheme = url.scheme?.lowercased(),
-              scheme == "https" || (scheme == "file" && fixtureAllowed) else {
-            finish(.failure(L("更新源未配置（需要 https 地址）", "Update feed not configured (https required)")))
-            return
-        }
-
+        #if OTTER_TESTING
         // 自测 fixture：file:// 直接读盘（URLSession 不支持 file scheme）。
-        if scheme == "file" {
+        if let url = URL(string: trimmed), url.isFileURL, ProcessInfo.processInfo.environment["OTTER_UPDATE_FIXTURE"] != nil {
             guard let data = try? Data(contentsOf: url) else {
                 finish(.failure(L("检查更新失败：读不到 fixture", "Update check failed: fixture unreadable")))
                 return
             }
             finish(evaluate(data))
+            return
+        }
+        #endif
+        guard let url = URL(string: trimmed), url.scheme?.lowercased() == "https" else {
+            finish(.failure(L("更新源未配置（需要 https 地址）", "Update feed not configured (https required)")))
             return
         }
 

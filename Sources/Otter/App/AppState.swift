@@ -281,9 +281,8 @@ final class AppState: ObservableObject {
 
     /// 验收钩子的准点投递：到点就落盘退出，不受自适应节拍的下一次唤醒拖后。
     private func startStatsProbeTimer() {
-        let env = ProcessInfo.processInfo.environment
-        guard let path = env["OTTER_SAMPLING_STATS"], !path.isEmpty else { return }
-        let limit = Double(env["OTTER_SAMPLING_STATS_AFTER"] ?? "") ?? 180
+        guard let path = testOption("OTTER_SAMPLING_STATS"), !path.isEmpty else { return }
+        let limit = Double(testOption("OTTER_SAMPLING_STATS_AFTER") ?? "") ?? 180
         let t = Timer(timeInterval: max(5, limit), repeats: false) { _ in
             SamplingCounters.shared.writeJSON(to: path, extra: AppState.sentinelStats())
             exit(0)
@@ -294,9 +293,8 @@ final class AppState: ObservableObject {
     /// 验收钩子：`OTTER_SAMPLING_STATS=<path>` + `OTTER_SAMPLING_STATS_AFTER=<秒>`，
     /// 到点把采样计数器写成 JSON 并退出（ps 不接受 powermetrics 的替代口径）。
     private func checkSamplingStatsProbe() {
-        let env = ProcessInfo.processInfo.environment
-        guard let path = env["OTTER_SAMPLING_STATS"], !path.isEmpty else { return }
-        let limit = Double(env["OTTER_SAMPLING_STATS_AFTER"] ?? "") ?? 180
+        guard let path = testOption("OTTER_SAMPLING_STATS"), !path.isEmpty else { return }
+        let limit = Double(testOption("OTTER_SAMPLING_STATS_AFTER") ?? "") ?? 180
         guard ProcessInfo.processInfo.systemUptime - statsProbeStarted >= limit else { return }
         SamplingCounters.shared.writeJSON(to: path, extra: AppState.sentinelStats())
         exit(0)

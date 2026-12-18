@@ -299,13 +299,12 @@ final class OnboardingController: NSObject, NSWindowDelegate {
 
     /// 启动时调用：按安装指纹决定是否弹（升级不打扰、重装再弹、已完成不弹）。
     func showIfNeeded() {
-        let env = ProcessInfo.processInfo.environment
-        if env["OTTER_NO_ONBOARD"] != nil { return }
+        if testOption("OTTER_NO_ONBOARD") != nil { return }
         let defaults = UserDefaults.standard
-        if env["OTTER_ONBOARD_RESET"] == "1" {
+        if testOption("OTTER_ONBOARD_RESET") == "1" {
             OnboardingGate.reset(defaults: defaults)
         }
-        if env["OTTER_SHOW_ONBOARD"] == "1" {
+        if testOption("OTTER_SHOW_ONBOARD") == "1" {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
                 self?.show(force: true)
             }

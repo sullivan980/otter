@@ -84,8 +84,8 @@ final class DedupViewModel: ObservableObject {
         trashNotice = nil
         trashFailures = []
         // 截图/验收钩子：放慢进度回调，便于抓「扫描中」一帧；默认 0，不影响生产。
-        let holdMs = Int(ProcessInfo.processInfo.environment["OTTER_DEDUP_HOLD_MS"] ?? "") ?? 0
-        let holdStage = ProcessInfo.processInfo.environment["OTTER_DEDUP_HOLD_STAGE"] ?? ""
+        let holdMs = Int(testOption("OTTER_DEDUP_HOLD_MS") ?? "") ?? 0
+        let holdStage = testOption("OTTER_DEDUP_HOLD_STAGE") ?? ""
 
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             guard let self = self else { return }
@@ -291,7 +291,7 @@ struct DedupPane: View {
         .onReceive(model.$phase) { phase in
             // 截图/验收钩子：扫描完成后自动弹确认框，抓「确认将删路径」一帧。
             if phase == .done, !model.groups.isEmpty,
-               ProcessInfo.processInfo.environment["OTTER_DEDUP_SHOW_CONFIRM"] == "1" {
+               testOption("OTTER_DEDUP_SHOW_CONFIRM") == "1" {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.7) {
                     if !model.selected.isEmpty { confirmPresented = true }
                 }
@@ -309,8 +309,7 @@ struct DedupPane: View {
 
     private func handleAppear() {
         guard model.phase == .idle else { return }
-        let env = ProcessInfo.processInfo.environment
-        if env["OTTER_DEDUP_AUTO"] == "1" || env["OTTER_AUTO_SCAN"] == "dedup" {
+        if testOption("OTTER_DEDUP_AUTO") == "1" || testOption("OTTER_AUTO_SCAN") == "dedup" {
             model.start(root: root)
         }
     }

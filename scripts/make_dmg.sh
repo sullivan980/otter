@@ -2,7 +2,7 @@
 # 构建 .app → 组装 DMG（拖拽安装 + 卷标）→ 校验
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-"$ROOT/scripts/build.sh"
+"$ROOT/scripts/build.sh" --release
 
 APP="$ROOT/build/Otter.app"
 VER="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP/Contents/Info.plist")"

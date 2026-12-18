@@ -83,14 +83,13 @@ final class DiskViewModel: ObservableObject {
     private var didAutoDrill = false
 
     init() {
-        let env = ProcessInfo.processInfo.environment
-        let start = env["OTTER_DISK_PATH"].flatMap { $0.isEmpty ? nil : $0 } ?? NSHomeDirectory()
+        let start = testOption("OTTER_DISK_PATH").flatMap { $0.isEmpty ? nil : $0 } ?? NSHomeDirectory()
         scannedPath = start
         breadcrumb = [start]
-        indexDisabled = env["OTTER_DISK_INDEX"]?.lowercased() == "off"
-        let indexURL = env["OTTER_DISK_INDEX_PATH"].flatMap { $0.isEmpty ? nil : URL(fileURLWithPath: $0) }
+        indexDisabled = testOption("OTTER_DISK_INDEX")?.lowercased() == "off"
+        let indexURL = testOption("OTTER_DISK_INDEX_PATH").flatMap { $0.isEmpty ? nil : URL(fileURLWithPath: $0) }
         index = DiskIndex(fileURL: indexURL, rootPath: start)
-        let trendURL = env["OTTER_TREND_PATH"].flatMap { $0.isEmpty ? nil : URL(fileURLWithPath: $0) }
+        let trendURL = testOption("OTTER_TREND_PATH").flatMap { $0.isEmpty ? nil : URL(fileURLWithPath: $0) }
         trendStore = DiskTrendStore(fileURL: trendURL)
         // 截图/验收用的 fixture 趋势文件只读，避免把真实快照写进证据目录。
         trendReadOnly = trendURL != nil
@@ -103,7 +102,7 @@ final class DiskViewModel: ObservableObject {
         didAutoStart = true
         loadTrendIfNeeded()
         prepareIndexIfNeeded()
-        let env = ProcessInfo.processInfo.environment["OTTER_DISK_PATH"]
+        let env = testOption("OTTER_DISK_PATH")
         if let path = env, !path.isEmpty {
             scan(path)
         }
@@ -426,7 +425,7 @@ final class DiskViewModel: ObservableObject {
 
     private func maybeAutoDrill() {
         guard !didAutoDrill,
-              let target = ProcessInfo.processInfo.environment["OTTER_DISK_AUTO_DRILL"],
+              let target = testOption("OTTER_DISK_AUTO_DRILL"),
               !target.isEmpty,
               breadcrumb.count == 1,
               let entry = entries.first(where: { $0.isDir && $0.name == target }) else { return }
@@ -875,7 +874,7 @@ struct DiskView: View {
         .onAppear {
             model.autoStartIfNeeded()
             // 截图/验收钩子：直接进入「重复大文件」模式（OTTER_DEDUP_MODE=1）。
-            if ProcessInfo.processInfo.environment["OTTER_DEDUP_MODE"] == "1" {
+            if testOption("OTTER_DEDUP_MODE") == "1" {
                 model.viewMode = .duplicates
             }
         }
