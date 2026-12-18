@@ -1,0 +1,6 @@
+{
+  "version": "0.32.8",
+  "dmg": "https://raw.githubusercontent.com/sullivan980/otter/master/dist/Otter-0.32.8.dmg",
+  "page": "https://github.com/sullivan980/otter/releases",
+  "notes": "清理页新增 AI 临时文件，识别 WorkBuddy、DSH、Cursor 等工具卸载后留下的临时脚本和工具输出。仅列出至少 7 天未修改的文件，默认不勾选，可单独选择并移入废纸篓。正式包已移除自测入口和模拟数据。"
+}
