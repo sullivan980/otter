@@ -1,6 +1,18 @@
 import Foundation
 import Combine
 
+struct SentinelNotificationGate {
+    private var lastProcessNotification: Date?
+
+    mutating func allows(_ alert: SentinelAlert, now: Date) -> Bool {
+        guard alert.kind == "proc_baseline" else { return true }
+        guard alert.currentCPU >= 30 else { return false }
+        if let lastProcessNotification, now.timeIntervalSince(lastProcessNotification) < 30 * 60 { return false }
+        lastProcessNotification = now
+        return true
+    }
+}
+
 /// 全局状态：指标 + 窗口联动。所有写操作都在主线程。
 ///
 /// 采样节奏（P5）：
@@ -146,13 +158,17 @@ final class AppState: ObservableObject {
         }
     }
 
+    private var sentinelNotifications = SentinelNotificationGate()
+
     private func postSentinelAlerts(_ alerts: [SentinelAlert]) {
-        for alert in alerts {
+        let now = Date()
+        for alert in alerts.sorted(by: { $0.currentCPU > $1.currentCPU }) {
             var context = AlertContextBuilder.context(for: alert)
             context.logEntryID = SentinelLogStore.shared.append(sentinelLogEntry(for: alert, context: context))?.id
+            OtterLog.shared.add("哨兵：\(alert.title) \(alert.body)｜\(context.jsonString())")
+            guard sentinelNotifications.allows(alert, now: now) else { continue }
             Notifications.shared.post(title: alert.title, body: alert.body, context: context)
             MenuBarMoodController.shared.noteAlert()
-            OtterLog.shared.add("哨兵：\(alert.title) \(alert.body)｜\(context.jsonString())")
         }
     }
 

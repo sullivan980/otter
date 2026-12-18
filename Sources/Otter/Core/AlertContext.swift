@@ -236,13 +236,11 @@ enum AlertContextBuilder {
         }
     }
 
-    /// 哨兵告警（每进程 / 整机基线）：从通知文案里解析「平常 p95 vs 当前」，
-    /// 哨兵内部结构一行不改（CPU 降级方案等主人拍板，这里只读它已有的输出）。
+    /// 当前 CPU 直接使用采样值，平常 p95 和进程名从文案提取。
     static func context(for alert: SentinelAlert) -> AlertContext {
-        let current = percent(in: alert.body, after: "CPU")
         let p95 = percent(in: alert.body, after: "p95")
         let name = processName(in: alert.title)
-        let cpu = AlertContext.CPUInfo(currentPercent: current ?? 0,
+        let cpu = AlertContext.CPUInfo(currentPercent: Double(alert.currentCPU),
                           usualP95: p95 ?? 0,
                           sustainedSeconds: alert.sustained,
                           pid: alert.pid > 0 ? alert.pid : nil,

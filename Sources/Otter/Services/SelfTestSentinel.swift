@@ -265,6 +265,16 @@ func runSelfTestSentinel() {
         if !cond { failures.append(name) }
     }
 
+    var gate = SentinelNotificationGate()
+    func processAlert(_ pid: Int32, _ cpu: Float) -> SentinelAlert {
+        ProcessSentinel.makeProcessAlert(name: "Chrome", pid: pid, instant: cpu, p95: 9.3,
+                                        ratio: Double(cpu / 9.3), sigma: 3.8, step: true, sustained: 30)
+    }
+    expect(!gate.allows(processAlert(1, 14.6), now: baseDate), "quietLowCPU")
+    expect(gate.allows(processAlert(1, 30), now: baseDate), "notifyHighCPU")
+    expect(!gate.allows(processAlert(2, 70), now: baseDate.addingTimeInterval(1799)), "sharedCooldown")
+    expect(gate.allows(processAlert(2, 70), now: baseDate.addingTimeInterval(1800)), "cooldownExpired")
+
     // 1) 状态尺寸
     let stride = MemoryLayout<ProcessBaseline>.stride
     let p95Stride = MemoryLayout<P2Quantile>.stride

@@ -468,15 +468,12 @@ struct DedupPane: View {
     }
 
     private var groupList: some View {
-        ScrollView {
-            LazyVStack(spacing: DS.md) {
-                ForEach(model.groups) { group in
-                    groupCard(group)
-                }
+        LazyVStack(spacing: DS.md) {
+            ForEach(model.groups) { group in
+                groupCard(group)
             }
-            .padding(.bottom, DS.xs)
         }
-        .frame(maxHeight: .infinity)
+        .padding(.bottom, DS.xs)
     }
 
     private func groupCard(_ group: DedupGroup) -> some View {

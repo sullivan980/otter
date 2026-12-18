@@ -819,57 +819,58 @@ struct DiskView: View {
                 }
             }
 
-            VStack(alignment: .leading, spacing: DS.md) {
-                // P3：空间编年史（30 天曲线 + TOP3 增长目录 + 一句结论）。
-                if let trend = model.trend {
-                    ChronicleCard(analysis: trend,
-                                  verifiedAt: model.indexVerifiedAt,
-                                  indexReady: model.indexReady)
-                } else if model.trendLoaded {
-                    ChronicleEmptyCard(snapshotCount: model.trendSnapshotCount)
+            ScrollView {
+                VStack(alignment: .leading, spacing: DS.md) {
+                    // P3：空间编年史（30 天曲线 + TOP3 增长目录 + 一句结论）。
+                    if let trend = model.trend {
+                        ChronicleCard(analysis: trend,
+                                      verifiedAt: model.indexVerifiedAt,
+                                      indexReady: model.indexReady)
+                    } else if model.trendLoaded {
+                        ChronicleEmptyCard(snapshotCount: model.trendSnapshotCount)
+                    }
+                    // P7：海獭日报（今日三行 + 最近 7 条历史；只读本地文件）。
+                    DailyReportCard()
+                    // P1：首次后台建索引的进度（可取消；完成前下钻走常规扫描）。
+                    if model.indexBuilding {
+                        indexBuildBanner
+                    }
+                    if model.indexTruncated && !model.isScanning {
+                        StatusBanner(kind: .info,
+                                     title: L("目录索引不完整", "Directory index is partial"),
+                                     message: L("本次索引达到 40 万文件上限；更深目录进入时仍会按需重算。",
+                                                "The index hit the 400k-file limit; deeper folders are still recomputed on demand."))
+                    }
+                    pathBar
+                    breadcrumbBar
+                    viewModeBar
+                    if model.isScanning && model.viewMode != .duplicates {
+                        scanningBanner
+                    }
+                    if let error = model.errorText {
+                        StatusBanner(kind: .warning, title: error)
+                    }
+                    if model.truncated && !model.isScanning && model.viewMode != .duplicates {
+                        StatusBanner(kind: .info,
+                                     title: L("结果可能不完整", "Results may be incomplete"),
+                                     message: L("已达到 \(model.maxFiles) 个文件的扫描上限；可先进入子目录再扫描。",
+                                                "Reached the \(model.maxFiles)-file limit; scan a subfolder instead."))
+                    }
+                    if model.stopped && !model.isScanning && model.viewMode != .duplicates {
+                        StatusBanner(kind: .info,
+                                     title: L("扫描已停止", "Scan stopped"),
+                                     message: L("未保留部分结果；可重新扫描或换一个目录。",
+                                                "Partial results were discarded. Rescan or pick another folder."),
+                                     actionTitle: L("重新扫描", "Rescan")) { model.rescan() }
+                    }
+                    if model.viewMode != .duplicates && !model.entries.isEmpty && !model.isScanning {
+                        summaryBar
+                    }
+                    listArea
                 }
-                // P7：海獭日报（今日三行 + 最近 7 条历史；只读本地文件）。
-                DailyReportCard()
-                // P1：首次后台建索引的进度（可取消；完成前下钻走常规扫描）。
-                if model.indexBuilding {
-                    indexBuildBanner
-                }
-                if model.indexTruncated && !model.isScanning {
-                    StatusBanner(kind: .info,
-                                 title: L("目录索引不完整", "Directory index is partial"),
-                                 message: L("本次索引达到 40 万文件上限；更深目录进入时仍会按需重算。",
-                                            "The index hit the 400k-file limit; deeper folders are still recomputed on demand."))
-                }
-                pathBar
-                breadcrumbBar
-                viewModeBar
-                if model.isScanning && model.viewMode != .duplicates {
-                    scanningBanner
-                }
-                if let error = model.errorText {
-                    StatusBanner(kind: .warning, title: error)
-                }
-                if model.truncated && !model.isScanning && model.viewMode != .duplicates {
-                    StatusBanner(kind: .info,
-                                 title: L("结果可能不完整", "Results may be incomplete"),
-                                 message: L("已达到 \(model.maxFiles) 个文件的扫描上限；可先进入子目录再扫描。",
-                                            "Reached the \(model.maxFiles)-file limit; scan a subfolder instead."))
-                }
-                if model.stopped && !model.isScanning && model.viewMode != .duplicates {
-                    StatusBanner(kind: .info,
-                                 title: L("扫描已停止", "Scan stopped"),
-                                 message: L("未保留部分结果；可重新扫描或换一个目录。",
-                                            "Partial results were discarded. Rescan or pick another folder."),
-                                 actionTitle: L("重新扫描", "Rescan")) { model.rescan() }
-                }
-                if model.viewMode != .duplicates && !model.entries.isEmpty && !model.isScanning {
-                    summaryBar
-                }
-                listArea
+                .padding(.horizontal, DS.pageInset)
+                .padding(.bottom, DS.lg)
             }
-            .padding(.horizontal, DS.pageInset)
-            .padding(.bottom, DS.lg)
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         }
         .onAppear {
             model.autoStartIfNeeded()
@@ -1134,28 +1135,25 @@ struct DiskView: View {
     }
 
     private var entryList: some View {
-        ScrollView {
-            LazyVStack(spacing: 0) {
-                let items: [DiskEntry] = model.viewMode == .items ? model.entries : model.largeFiles
-                if items.isEmpty {
-                    Text(L("未发现大于 \(Fmt.bytes(Double(model.largeFileThreshold))) 的单个文件",
-                           "No files larger than \(Fmt.bytes(Double(model.largeFileThreshold)))"))
-                        .font(.callout)
-                        .foregroundStyle(.secondary)
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, DS.xl)
-                } else {
-                    ForEach(Array(items.enumerated()), id: \.element.id) { index, entry in
-                        if index > 0 {
-                            Rectangle().fill(DS.divider).frame(height: DS.hairline)
-                        }
-                        entryRow(entry)
+        LazyVStack(spacing: 0) {
+            let items: [DiskEntry] = model.viewMode == .items ? model.entries : model.largeFiles
+            if items.isEmpty {
+                Text(L("未发现大于 \(Fmt.bytes(Double(model.largeFileThreshold))) 的单个文件",
+                       "No files larger than \(Fmt.bytes(Double(model.largeFileThreshold)))"))
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, DS.xl)
+            } else {
+                ForEach(Array(items.enumerated()), id: \.element.id) { index, entry in
+                    if index > 0 {
+                        Rectangle().fill(DS.divider).frame(height: DS.hairline)
                     }
+                    entryRow(entry)
                 }
             }
-            .cardSurface(padding: nil)
         }
-        .frame(maxHeight: .infinity)
+        .cardSurface(padding: nil)
     }
 
     private func entryRow(_ entry: DiskEntry) -> some View {

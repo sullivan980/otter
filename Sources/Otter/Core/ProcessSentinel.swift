@@ -136,6 +136,7 @@ struct SentinelAlert {
     let title: String
     let body: String
     let pid: Int32
+    let currentCPU: Float
     let ratio: Double
     let sigma: Double
     let sustained: Double
@@ -710,7 +711,7 @@ final class ProcessSentinel {
             title: L("整机 CPU 偏离了它自己的基线", "System CPU moved away from its own baseline"),
             body: L("整机 CPU 现在 \(Self.pct(instant))，平时 p95 \(Self.pct(preP95))（\(Self.ratioText(ratio, step: stepFire)) 倍），已持续 \(Int(sustained.rounded())) 秒。",
                     "System CPU now \(Self.pct(instant)), own p95 \(Self.pct(preP95)) (\(Self.ratioText(ratio, step: stepFire))×), sustained \(Int(sustained.rounded()))s."),
-            pid: 0, ratio: Double(ratio),
+            pid: 0, currentCPU: instant, ratio: Double(ratio),
             sigma: Double((instant - preMean) / preSigma), sustained: sustained)
         alertCount += 1
         return [alert]
@@ -726,7 +727,7 @@ final class ProcessSentinel {
             title: L("\(name) 的 CPU 超出自己的平常水平", "\(name) is above its own usual CPU"),
             body: L("\(prefix)\(name) 当前 CPU \(pct(instant))，是它自己平时 p95（\(pct(p95))）的 \(ratioText(Float(ratio), step: step)) 倍，已持续 \(seconds) 秒。",
                     "\(prefix)\(name) CPU now \(pct(instant)), \(ratioText(Float(ratio), step: step))× its own p95 (\(pct(p95))), sustained \(seconds)s."),
-            pid: pid, ratio: ratio, sigma: sigma, sustained: sustained)
+            pid: pid, currentCPU: instant, ratio: ratio, sigma: sigma, sustained: sustained)
     }
 
     private static func pct(_ v: Float) -> String {
